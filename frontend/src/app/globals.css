@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --bg-primary: #f6f8fc;
+  --bg-secondary: #ffffff;
+  --text-primary: #0b1124;
+  --text-muted: #4b5563;
+  --border-subtle: rgba(15, 23, 42, 0.1);
+}
+
+.dark {
+  --bg-primary: #060a17;
+  --bg-secondary: #0c1328;
+  --text-primary: #f8fafc;
+  --text-muted: #94a3b8;
+  --border-subtle: rgba(148, 163, 184, 0.16);
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  overflow-x: hidden;
+}
+
+.glass-panel {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.dark .glass-panel {
+  background: rgba(13, 20, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.15);
+}
+
+.spokemint-gradient-bg {
+  background-color: var(--bg-primary);
+  background-image: radial-gradient(circle at 12% 10%, rgba(56, 189, 248, 0.16), transparent 36%),
+    radial-gradient(circle at 86% 18%, rgba(124, 58, 237, 0.18), transparent 40%),
+    radial-gradient(circle at 50% 85%, rgba(37, 99, 235, 0.12), transparent 45%);
+}
+
+html.theme-midnight_emerald .spokemint-gradient-bg {
+  background-color: #03110e;
+  background-image: radial-gradient(circle at 12% 10%, rgba(16, 185, 129, 0.18), transparent 38%),
+    radial-gradient(circle at 86% 18%, rgba(20, 184, 166, 0.18), transparent 40%);
+}
+
+html.theme-royal_plum .spokemint-gradient-bg {
+  background-color: #0f0719;
+  background-image: radial-gradient(circle at 12% 10%, rgba(192, 132, 252, 0.2), transparent 38%),
+    radial-gradient(circle at 86% 18%, rgba(244, 114, 182, 0.15), transparent 40%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

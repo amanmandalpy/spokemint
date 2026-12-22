@@ -1,0 +1,29 @@
+# Python / Django
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+staticfiles/
+media/
+db.sqlite3
+db.sqlite3-journal
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Frontend (Next.js)
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/tsconfig.tsbuildinfo
+
+# Logs & OS artifacts
+*.log
+infrastructure/logs/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

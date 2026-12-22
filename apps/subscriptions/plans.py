@@ -1,0 +1,72 @@
+PLANS = {
+    "free": {
+        "code": "free",
+        "name": "Free",
+        "duration_days": 0,
+        "amount_paise": 0,
+        "currency": "INR",
+        "display_price_inr": "₹0",
+        "display_price_usd": "$0",
+        "badge": None,
+        "features": [
+            "Unlimited random Text, Voice & Video chats",
+            "18+ age-gated & moderated matching",
+            "Language matching preference",
+            "Instant Next, Block & Report protection",
+        ],
+    },
+    "weekly": {
+        "code": "weekly",
+        "name": "Weekly Pass",
+        "duration_days": 7,
+        "amount_paise": 14900,
+        "currency": "INR",
+        "display_price_inr": "₹149",
+        "display_price_usd": "$1.99",
+        "badge": "Starter",
+        "features": [
+            "Country & Region/Continent filters",
+            "Self-declared gender preference filter (where permitted)",
+            "Priority matchmaking queue",
+            "Ad-free experience & Premium profile badge",
+        ],
+    },
+    "monthly": {
+        "code": "monthly",
+        "name": "Monthly Pro",
+        "duration_days": 30,
+        "amount_paise": 39900,
+        "currency": "INR",
+        "display_price_inr": "₹399",
+        "display_price_usd": "$4.99",
+        "badge": "Most Popular",
+        "features": [
+            "All Weekly Pass features",
+            "Priority matching across Text, Voice & Video",
+            "Multi-region & interest matching boost",
+            "Priority safety & billing support",
+        ],
+    },
+    "yearly": {
+        "code": "yearly",
+        "name": "Yearly Elite",
+        "duration_days": 365,
+        "amount_paise": 299900,
+        "currency": "INR",
+        "display_price_inr": "₹2,999",
+        "display_price_usd": "$35.99",
+        "badge": "Best Value",
+        "features": [
+            "Full year of Country, Region & Gender filters",
+            "Highest priority matchmaking lane",
+            "Cross-device restore code & VIP support",
+            "Save over 37% compared to monthly",
+        ],
+    },
+}
+
+PLAN_DISCLAIMERS = [
+    "Matching preferences prioritize compatible online participants when available and never guarantee a match based on gender or location.",
+    "Gender tags on user profiles are self-declared and unverified.",
+    "Payments via Razorpay require explicit confirmation before charging. Unused passes are eligible for refund requests within 7 days.",
+]
