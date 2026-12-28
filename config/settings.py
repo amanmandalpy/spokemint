@@ -58,6 +58,10 @@ ALLOWED_HOSTS = _env_list(
     "DJANGO_ALLOWED_HOSTS",
     "localhost,127.0.0.1,testserver,spokemint.chat,www.spokemint.chat,api.spokemint.chat",
 )
+TRUSTED_PROXY_IPS = _env_list(
+    "TRUSTED_PROXY_IPS",
+    "127.0.0.1,::1",
+)
 ALLOW_LAN_AND_TUNNEL_ORIGINS = _env_bool("ALLOW_LAN_AND_TUNNEL_ORIGINS", DEBUG)
 if ALLOW_LAN_AND_TUNNEL_ORIGINS:
     for _host in (".trycloudflare.com", ".ngrok-free.app", ".ngrok.io"):

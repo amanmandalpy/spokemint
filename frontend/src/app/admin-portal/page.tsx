@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import { Activity, Download, ShieldAlert, ShieldCheck } from "lucide-react";
-import { API_BASE, apiFetch, loadCredentials } from "@/services/api";
+import { apiFetch, getApiBase, loadCredentials } from "@/services/api";
 
 interface OverviewResponse {
   role: string;
@@ -309,15 +309,20 @@ export default function AdminPortalPage() {
                 type="button"
                 onClick={async () => {
                   const creds = loadCredentials();
-                  const res = await fetch(`${API_BASE}/admin-ops/analytics/?days=${analyticsDays}&export=csv`, {
+                  const res = await fetch(`${getApiBase()}/admin-ops/analytics/?days=${analyticsDays}&export=csv`, {
                     headers: creds.jwtAccess ? { Authorization: `Bearer ${creds.jwtAccess}` } : {},
                   });
+                  if (!res.ok) {
+                    setErr(`Analytics export failed (HTTP ${res.status}).`);
+                    return;
+                  }
                   const blob = await res.blob();
                   const url = URL.createObjectURL(blob);
                   const a = document.createElement("a");
                   a.href = url;
                   a.download = `spokemint-analytics-${analyticsDays}d.csv`;
                   a.click();
+                  URL.revokeObjectURL(url);
                 }}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-sky-500 px-3 py-1.5 text-xs font-bold text-white"
               >

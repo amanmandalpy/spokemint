@@ -41,6 +41,8 @@ interface SpokemintContextValue {
   installPwa: () => Promise<void>;
   swUpdateReady: boolean;
   applySwUpdate: () => void;
+  isOnline: boolean;
+  networkIssue: string | null;
 }
 
 const SpokemintContext = createContext<SpokemintContextValue | undefined>(undefined);
@@ -55,6 +57,8 @@ export function SpokemintProvider({ children }: { children: React.ReactNode }) {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [installEvent, setInstallEvent] = useState<BeforeInstallPromptEvent | null>(null);
   const [swUpdateReady, setSwUpdateReady] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(true);
+  const [networkIssue, setNetworkIssue] = useState<string | null>(null);
 
   const langRef = useRef<LangCode>("en");
   langRef.current = lang;
@@ -153,8 +157,9 @@ export function SpokemintProvider({ children }: { children: React.ReactNode }) {
       });
       setBootstrap(data);
       setOnlineCount(data.presence?.online_total ?? 0);
-    } catch {
-      // Backend might still be starting in local dev
+      setNetworkIssue(null);
+    } catch (err) {
+      setNetworkIssue(err instanceof Error ? err.message : "Backend temporarily unreachable.");
     }
   }, []);
 
@@ -163,6 +168,7 @@ export function SpokemintProvider({ children }: { children: React.ReactNode }) {
     try {
       const res = await ensureActorSession("US", langRef.current);
       setActor(res.actor);
+      setNetworkIssue(null);
       if (res.actor.preferences?.theme_preference) {
         const tp = res.actor.preferences.theme_preference;
         if (tp === "midnight_emerald" || tp === "royal_plum") {
@@ -205,6 +211,36 @@ export function SpokemintProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     refreshNotifications();
   }, [refreshNotifications]);
+
+  // Monitor browser online/offline state & tab focus to keep Web + Android state synchronized
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    setIsOnline(navigator.onLine);
+    const onOnline = () => {
+      setIsOnline(true);
+      setNetworkIssue(null);
+      loadBootstrap(langRef.current);
+      refreshActor();
+      refreshNotifications();
+    };
+    const onOffline = () => {
+      setIsOnline(false);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && navigator.onLine) {
+        refreshActor();
+        refreshNotifications();
+      }
+    };
+    window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [loadBootstrap, refreshActor, refreshNotifications]);
 
   const toggleTheme = useCallback(() => {
     applyTheme(theme === "dark" ? "light" : "dark");
@@ -253,9 +289,30 @@ export function SpokemintProvider({ children }: { children: React.ReactNode }) {
         installPwa,
         swUpdateReady,
         applySwUpdate,
+        isOnline,
+        networkIssue,
       }}
     >
       {children}
+      {(!isOnline || networkIssue) && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed bottom-4 start-4 z-50 glass-panel rounded-2xl px-4 py-2.5 shadow-2xl flex items-center gap-3 text-xs border border-amber-400/50 text-amber-200 bg-slate-950/90"
+        >
+          <span>{!isOnline ? "You appear to be offline. Reconnect to continue live chat." : networkIssue}</span>
+          <button
+            type="button"
+            onClick={() => {
+              loadBootstrap(langRef.current);
+              refreshActor();
+            }}
+            className="rounded-xl bg-amber-500 px-3 py-1 font-bold text-slate-950"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {swUpdateReady && (
         <div className="fixed bottom-4 end-4 z-50 glass-panel rounded-2xl p-3 shadow-2xl flex items-center gap-3 text-xs border border-sky-400/40">
           <span>New Spokemint update ready.</span>

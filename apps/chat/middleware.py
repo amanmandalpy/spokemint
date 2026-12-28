@@ -16,21 +16,16 @@ from rest_framework_simplejwt.tokens import AccessToken
 from apps.accounts.authentication import AnonymousPrincipal
 from apps.accounts.models import AnonymousSession, User
 from apps.core.redis_client import get_async_redis
-from apps.core.security import hash_ip, hash_token
+from apps.core.security import extract_ip_from_headers, hash_ip, hash_token
 
 
 def _extract_ws_ip(scope) -> str:
     headers = dict(scope.get("headers") or [])
     cf_ip = headers.get(b"cf-connecting-ip", b"").decode("latin1").strip()
-    if cf_ip:
-        return cf_ip
     xff = headers.get(b"x-forwarded-for", b"").decode("latin1").strip()
-    if xff:
-        return xff.split(",")[0].strip()
     client = scope.get("client")
-    if client and len(client) >= 1:
-        return str(client[0])
-    return "0.0.0.0"
+    remote = str(client[0]) if client and len(client) >= 1 else "0.0.0.0"
+    return extract_ip_from_headers(remote, cf_ip=cf_ip, xff=xff)
 
 
 @database_sync_to_async

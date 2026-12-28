@@ -174,9 +174,53 @@ export function clearCredentials() {
   window.localStorage.removeItem(STORAGE_KEY);
 }
 
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit & { timeoutMs?: number } = {}
+): Promise<Response> {
+  const timeoutMs = options.timeoutMs ?? 15000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  if (options.signal) {
+    if (options.signal.aborted) {
+      clearTimeout(timer);
+      controller.abort();
+    } else {
+      options.signal.addEventListener("abort", () => controller.abort(), { once: true });
+    }
+  }
+  try {
+    return await fetch(url, { ...options, signal: controller.signal, cache: "no-store" });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new ApiError("Request timed out. Please check your internet connection.", 408);
+    }
+    throw new ApiError("Unable to reach Spokemint server. Check your internet connection.", 0);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function parseErrorResponse(res: Response): Promise<never> {
+  const errBody = await res.json().catch(() => ({}));
+  throw new ApiError(
+    errBody?.error?.message || errBody?.detail || `HTTP ${res.status}`,
+    res.status
+  );
+}
+
 export async function apiFetch<T = unknown>(
   path: string,
-  options: RequestInit & { skipAuth?: boolean } = {}
+  options: RequestInit & { skipAuth?: boolean; timeoutMs?: number } = {}
 ): Promise<T> {
   const creds = loadCredentials();
   const headers: Record<string, string> = {
@@ -193,34 +237,32 @@ export async function apiFetch<T = unknown>(
   }
 
   const apiBase = getApiBase();
-  const res = await fetch(`${apiBase}${path}`, {
+  const res = await fetchWithTimeout(`${apiBase}${path}`, {
     ...options,
     headers,
-    cache: "no-store",
   });
 
   if (res.status === 401 && creds.jwtRefresh && !options.skipAuth && path !== "/auth/refresh/") {
-    const refRes = await fetch(`${apiBase}/auth/refresh/`, {
+    const refRes = await fetchWithTimeout(`${apiBase}/auth/refresh/`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ refresh: creds.jwtRefresh }),
+      timeoutMs: options.timeoutMs,
     });
     if (refRes.ok) {
       const refData = await refRes.json();
       saveCredentials({ ...creds, jwtAccess: refData.access, jwtRefresh: refData.refresh || creds.jwtRefresh });
       headers["Authorization"] = `Bearer ${refData.access}`;
-      const retry = await fetch(`${apiBase}${path}`, { ...options, headers, cache: "no-store" });
+      const retry = await fetchWithTimeout(`${apiBase}${path}`, { ...options, headers });
       if (!retry.ok) {
-        const errBody = await retry.json().catch(() => ({}));
-        throw new Error(errBody?.error?.message || errBody?.detail || `HTTP ${retry.status}`);
+        await parseErrorResponse(retry);
       }
       return (await retry.json()) as T;
     }
   }
 
   if (!res.ok) {
-    const errBody = await res.json().catch(() => ({}));
-    throw new Error(errBody?.error?.message || errBody?.detail || `HTTP ${res.status}`);
+    await parseErrorResponse(res);
   }
   return (await res.json()) as T;
 }
@@ -234,8 +276,12 @@ export async function ensureActorSession(
     try {
       const actor = await apiFetch<ActorSnapshot>("/auth/me/");
       return { actor, creds: existing };
-    } catch {
-      clearCredentials();
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        clearCredentials();
+      } else {
+        throw err;
+      }
     }
   }
 

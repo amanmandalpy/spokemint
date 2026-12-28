@@ -31,6 +31,11 @@ const server = http.createServer((req, res) => {
   if (!headers["x-forwarded-host"] && req.headers.host) {
     headers["x-forwarded-host"] = req.headers.host;
   }
+  const peerIp = (req.socket && req.socket.remoteAddress ? req.socket.remoteAddress : "").replace(/^::ffff:/, "");
+  if (peerIp) {
+    headers["x-forwarded-for"] = peerIp;
+  }
+  delete headers["cf-connecting-ip"];
 
   const proxyReq = http.request(
     {

@@ -78,7 +78,7 @@ export function Header() {
           </div>
         </div>
 
-        <nav className="hidden md:flex items-center gap-5 text-sm font-medium text-slate-700 dark:text-slate-200">
+        <nav className="hidden lg:flex items-center gap-4 text-sm font-medium text-slate-700 dark:text-slate-200">
           {navItems.map((item) => (
             <Link
               key={item.href}
@@ -249,7 +249,7 @@ export function Header() {
             type="button"
             onClick={() => setMobileOpen((v) => !v)}
             aria-label="Menu"
-            className="md:hidden inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700/80"
+            className="lg:hidden inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700/80"
           >
             {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
           </button>
@@ -257,7 +257,7 @@ export function Header() {
       </div>
 
       {mobileOpen && (
-        <div className="md:hidden border-t border-slate-200/70 dark:border-slate-800/70 px-4 py-4 space-y-3 bg-white/95 dark:bg-[#080d1d]/95">
+        <div className="lg:hidden border-t border-slate-200/70 dark:border-slate-800/70 px-4 py-4 space-y-3 bg-white/95 dark:bg-[#080d1d]/95">
           <div className="flex items-center justify-between text-xs font-semibold text-emerald-500">
             <span>
               ● {onlineCount} {t.nav.onlineNow}

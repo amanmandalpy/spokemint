@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import secrets
 import time
 from typing import Tuple
@@ -12,15 +13,67 @@ from django.http import HttpRequest
 from apps.core.redis_client import get_async_redis, get_sync_redis
 
 
+def _parse_ip(raw: str) -> str | None:
+    candidate = (raw or "").strip()
+    if not candidate:
+        return None
+    if candidate.startswith("[") and "]" in candidate:
+        candidate = candidate[1 : candidate.index("]")]
+    elif candidate.count(":") == 1 and "." in candidate:
+        candidate = candidate.split(":", 1)[0]
+    try:
+        return str(ipaddress.ip_address(candidate))
+    except ValueError:
+        return None
+
+
+def _is_trusted_proxy(remote_ip: str) -> bool:
+    trusted_entries = getattr(settings, "TRUSTED_PROXY_IPS", [])
+    if not trusted_entries:
+        return False
+    if "*" in trusted_entries:
+        return True
+    try:
+        addr = ipaddress.ip_address(remote_ip)
+    except ValueError:
+        return False
+    for entry in trusted_entries:
+        try:
+            if "/" in entry:
+                if addr in ipaddress.ip_network(entry, strict=False):
+                    return True
+            elif addr == ipaddress.ip_address(entry):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def extract_ip_from_headers(remote_addr: str, cf_ip: str = "", xff: str = "") -> str:
+    """
+    Extract client IP safely. Only trust Cloudflare/X-Forwarded-For headers when
+    the direct TCP peer (remote_addr) is in settings.TRUSTED_PROXY_IPS.
+    """
+    direct_ip = _parse_ip(remote_addr) or "0.0.0.0"
+    if _is_trusted_proxy(direct_ip):
+        parsed_cf = _parse_ip(cf_ip)
+        if parsed_cf:
+            return parsed_cf
+        if xff:
+            for part in xff.split(","):
+                parsed_xff = _parse_ip(part)
+                if parsed_xff:
+                    return parsed_xff
+    return direct_ip
+
+
 def get_client_ip(request: HttpRequest) -> str:
-    """Extract client IP while handling reverse proxies and Cloudflare headers."""
-    cf_ip = request.META.get("HTTP_CF_CONNECTING_IP")
-    if cf_ip:
-        return cf_ip.strip()
-    xff = request.META.get("HTTP_X_FORWARDED_FOR")
-    if xff:
-        return xff.split(",")[0].strip()
-    return (request.META.get("REMOTE_ADDR") or "0.0.0.0").strip()
+    """Extract client IP while validating trusted reverse proxies and Cloudflare headers."""
+    return extract_ip_from_headers(
+        request.META.get("REMOTE_ADDR") or "0.0.0.0",
+        cf_ip=request.META.get("HTTP_CF_CONNECTING_IP") or "",
+        xff=request.META.get("HTTP_X_FORWARDED_FOR") or "",
+    )
 
 
 def hash_ip(ip_address: str) -> str:

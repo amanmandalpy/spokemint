@@ -1,7 +1,7 @@
 import secrets
 from django.conf import settings
 from django.db import connection
-from django.db.models import Avg
+from django.db.models import Avg, Count
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -184,6 +184,9 @@ class PublicStatusView(APIView):
             connection_failures = int(r.get("stats:connection_failures") or 0)
 
         avg_dur = ChatSession.objects.filter(status="ended").aggregate(avg=Avg("duration_seconds"))["avg"] or 0
+        mode_counts = dict(
+            ChatSession.objects.filter(status="active").values_list("mode").annotate(cnt=Count("id"))
+        )
         notice = PlatformSetting.objects.filter(key="system_notice").first()
 
         overall = "operational" if (db_ok and redis_ok) else "degraded"
@@ -203,9 +206,9 @@ class PublicStatusView(APIView):
                 "telemetry": {
                     "online_users": presence["online_total"],
                     "queue_waiting": queue_waiting,
-                    "active_text_chats": ChatSession.objects.filter(status="active", mode="text").count(),
-                    "active_voice_calls": ChatSession.objects.filter(status="active", mode="voice").count(),
-                    "active_video_calls": ChatSession.objects.filter(status="active", mode="video").count(),
+                    "active_text_chats": int(mode_counts.get("text", 0)),
+                    "active_voice_calls": int(mode_counts.get("voice", 0)),
+                    "active_video_calls": int(mode_counts.get("video", 0)),
                     "avg_session_seconds": round(float(avg_dur), 1),
                     "reconnect_events_recorded": connection_failures,
                 },

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import timedelta
 import csv
+import re
 from django.db import connection
 from django.db.models import Avg, Count, Sum
 from django.http import HttpResponse
@@ -34,6 +35,22 @@ def _paginate_qs(request, qs, default_limit: int = 50):
     return qs[offset : offset + limit], total, limit, offset
 
 
+def _csv_safe(val) -> str:
+    """Neutralize spreadsheet formula injection characters in CSV exports."""
+    text = str(val)
+    if text and text[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{text}"
+    return text
+
+
+def _active_mode_counts() -> dict[str, int]:
+    rows = ChatSession.objects.filter(status="active").values("mode").annotate(cnt=Count("id"))
+    counts = {"text": 0, "voice": 0, "video": 0}
+    for row in rows:
+        counts[row["mode"]] = int(row["cnt"])
+    return counts
+
+
 class AdminOverviewView(APIView):
     permission_classes = [AdminRBACPermission]
     required_roles = ("super_admin", "moderator", "support_agent", "finance_admin")
@@ -49,6 +66,7 @@ class AdminOverviewView(APIView):
         success_rate = round((total_matches / match_attempts) * 100, 1) if match_attempts > 0 else 100.0
         avg_dur = ChatSession.objects.filter(status="ended").aggregate(avg=Avg("duration_seconds"))["avg"] or 0
         revenue_paise = Payment.objects.filter(status="captured").aggregate(total=Sum("amount_paise"))["total"] or 0
+        mode_counts = _active_mode_counts()
 
         db_ok = True
         try:
@@ -70,9 +88,9 @@ class AdminOverviewView(APIView):
                         is_active=True, expires_at__gt=now
                     ).count(),
                     "online_users": presence["online_total"],
-                    "active_video_calls": ChatSession.objects.filter(status="active", mode="video").count(),
-                    "active_voice_calls": ChatSession.objects.filter(status="active", mode="voice").count(),
-                    "active_text_chats": ChatSession.objects.filter(status="active", mode="text").count(),
+                    "active_video_calls": mode_counts["video"],
+                    "active_voice_calls": mode_counts["voice"],
+                    "active_text_chats": mode_counts["text"],
                     "total_matches": total_matches,
                     "match_success_rate_pct": success_rate,
                     "connection_failures": connection_failures,
@@ -137,7 +155,10 @@ class AdminResolveModerationCaseView(APIView):
 
         action = str(request.data.get("action", "")).strip()
         notes = str(request.data.get("notes", "")).strip()
-        duration_hours = max(1, min(8760, int(request.data.get("duration_hours", 24))))
+        try:
+            duration_hours = max(1, min(8760, int(request.data.get("duration_hours", 24))))
+        except (TypeError, ValueError):
+            return Response({"detail": "duration_hours must be an integer."}, status=status.HTTP_400_BAD_REQUEST)
         if action not in ("dismiss", "temp_ban", "perm_ban"):
             return Response({"detail": "Invalid action."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -397,11 +418,22 @@ class AdminSettingsAndFAQView(APIView):
             }
         )
 
+    ALLOWED_SETTING_KEYS = {
+        "system_notice",
+        "safety_banner",
+        "maintenance_mode",
+        "max_anonymous_session_hours",
+        "feature_flags",
+        "premium_banner",
+    }
+
     def patch(self, request):
         key = str(request.data.get("key", "")).strip()
         value_json = request.data.get("value_json")
         if not key or value_json is None:
             return Response({"detail": "key and value_json required."}, status=status.HTTP_400_BAD_REQUEST)
+        if not re.fullmatch(r"[a-z0-9_]{2,64}", key) or key not in self.ALLOWED_SETTING_KEYS:
+            return Response({"detail": "Unsupported platform setting key."}, status=status.HTTP_400_BAD_REQUEST)
         setting, _ = PlatformSetting.objects.update_or_create(
             key=key,
             defaults={"value_json": value_json, "updated_by": request.user},
@@ -567,9 +599,11 @@ class AdminAnalyticsView(APIView):
                 "average_duration_seconds": round(float(avg_match_dur), 1),
             },
             "communication_analytics": {
-                "active_text_chats": ChatSession.objects.filter(status="active", mode="text").count(),
-                "active_voice_calls": ChatSession.objects.filter(status="active", mode="voice").count(),
-                "active_video_calls": ChatSession.objects.filter(status="active", mode="video").count(),
+                **(lambda mc: {
+                    "active_text_chats": mc["text"],
+                    "active_voice_calls": mc["voice"],
+                    "active_video_calls": mc["video"],
+                })(_active_mode_counts()),
                 "network_reconnect_failures": conn_failures,
                 "quality_samples_count": cqm_qs.count(),
                 "avg_rtt_ms": round(float(cqm_agg["avg_rtt"] or 0), 1),
@@ -612,7 +646,7 @@ class AdminAnalyticsView(APIView):
             ):
                 for k, v in payload[section].items():
                     if not isinstance(v, (list, dict)):
-                        writer.writerow([section, k, v])
+                        writer.writerow([_csv_safe(section), _csv_safe(k), _csv_safe(v)])
             return resp
 
         return Response(payload)

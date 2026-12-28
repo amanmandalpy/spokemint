@@ -284,6 +284,13 @@ class VerifyEmailView(APIView):
     authentication_classes = []
 
     def post(self, request):
+        ip_hash = hash_ip(get_client_ip(request))
+        allowed, _ = RedisRateLimiter.check_sync(f"verify_email:{ip_hash}", limit=20, window_seconds=900)
+        if not allowed:
+            return Response(
+                {"detail": "Too many verification attempts. Please wait 15 minutes."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
         raw_token = str(request.data.get("token", "")).strip()
         if not raw_token:
             return Response({"detail": "Verification token required."}, status=status.HTTP_400_BAD_REQUEST)
@@ -345,7 +352,7 @@ class LoginView(APIView):
         _record_security_event(
             user=user,
             event_type="login",
-            summary="Signed in with email and password.",
+            summary="Signed in with Google.",
             ip_hash=ip_hash,
         )
         return Response({"tokens": _issue_jwt_pair(user), "actor": _actor_snapshot(actor)})
@@ -377,6 +384,18 @@ class GoogleSignInView(APIView):
     authentication_classes = []
 
     def post(self, request):
+        ip_hash = hash_ip(get_client_ip(request))
+        if _is_ip_banned_sync(ip_hash):
+            return Response(
+                {"detail": "Login restricted due to an active network safety ban."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+        allowed, _ = RedisRateLimiter.check_sync(f"login:{ip_hash}", limit=60, window_seconds=300)
+        if not allowed:
+            return Response(
+                {"detail": "Too many login attempts. Please wait a few minutes."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
         if not settings.GOOGLE_OAUTH_CLIENT_ID:
             return Response(
                 {"detail": "Google Sign-In is not configured on this server (missing GOOGLE_OAUTH_CLIENT_ID)."},
@@ -426,7 +445,7 @@ class GoogleSignInView(APIView):
         _record_security_event(
             user=user,
             event_type="login",
-            summary="Signed in with email and password.",
+            summary="Signed in with Google.",
             ip_hash=ip_hash,
         )
         return Response({"tokens": _issue_jwt_pair(user), "actor": _actor_snapshot(actor)})
@@ -467,6 +486,13 @@ class PasswordResetConfirmView(APIView):
     authentication_classes = []
 
     def post(self, request):
+        ip_hash = hash_ip(get_client_ip(request))
+        allowed, _ = RedisRateLimiter.check_sync(f"pwd_reset_confirm:{ip_hash}", limit=15, window_seconds=900)
+        if not allowed:
+            return Response(
+                {"detail": "Too many password reset attempts. Please try again later."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
         serializer = PasswordResetConfirmSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         token_hash = hash_token(serializer.validated_data["token"])
@@ -739,18 +765,39 @@ class PhoneOTPVerifyView(APIView):
     def post(self, request):
         import json
 
+        ip_hash = hash_ip(get_client_ip(request))
+        allowed, _ = RedisRateLimiter.check_sync(
+            f"phone_otp_verify:{request.user.id}:{ip_hash}", limit=10, window_seconds=600
+        )
+        if not allowed:
+            return Response(
+                {"detail": "Too many OTP verification attempts. Request a new code later."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+
         otp = str(request.data.get("otp", "")).strip()
         if not otp:
             return Response({"detail": "6-digit verification code is required."}, status=status.HTTP_400_BAD_REQUEST)
         r = get_sync_redis()
-        raw = r.get(f"phone_otp:{request.user.id}")
+        otp_key = f"phone_otp:{request.user.id}"
+        raw = r.get(otp_key)
         if not raw:
             return Response({"detail": "OTP expired or not requested."}, status=status.HTTP_400_BAD_REQUEST)
         data = json.loads(raw)
         if data.get("otp_hash") != hash_token(otp):
+            attempts = int(data.get("failed_attempts", 0)) + 1
+            if attempts >= 5:
+                r.delete(otp_key)
+                return Response(
+                    {"detail": "Maximum verification attempts exceeded. Please request a new OTP."},
+                    status=status.HTTP_429_TOO_MANY_REQUESTS,
+                )
+            data["failed_attempts"] = attempts
+            ttl = max(30, int(r.ttl(otp_key) or 300))
+            r.set(otp_key, json.dumps(data), ex=ttl)
             return Response({"detail": "Incorrect OTP code."}, status=status.HTTP_400_BAD_REQUEST)
 
-        r.delete(f"phone_otp:{request.user.id}")
+        r.delete(otp_key)
         verif, _ = UserVerification.objects.get_or_create(user=request.user)
         verif.phone_hash = data["phone_hash"]
         verif.phone_last4 = data["last4"]
@@ -855,6 +902,12 @@ class AdminMFAVerifyView(APIView):
         role_obj = AdminRole.objects.filter(user=request.user, is_active=True).first()
         if not role_obj or not role_obj.mfa_secret:
             return Response({"detail": "MFA not configured for this staff account."}, status=status.HTTP_400_BAD_REQUEST)
+        allowed, _ = RedisRateLimiter.check_sync(f"admin_mfa_try:{request.user.id}", limit=6, window_seconds=300)
+        if not allowed:
+            return Response(
+                {"detail": "Too many MFA attempts. Wait 5 minutes before trying again."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
         code = str(request.data.get("code", "")).strip()
         if not verify_totp_code(role_obj.mfa_secret, code):
             return Response({"detail": "Invalid TOTP code."}, status=status.HTTP_401_UNAUTHORIZED)

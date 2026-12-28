@@ -38,20 +38,50 @@ def _resolve_actor_user(actor_key: str) -> User | None:
 
 
 def _get_recent_peers_sync(actor: ActorContext) -> list[dict]:
-    sessions = (
+    sessions = list(
         ChatSession.objects.filter(participants__actor_key=actor.actor_key)
+        .prefetch_related("participants")
         .order_by("-started_at")[:15]
     )
-    seen = set()
-    recent = []
+    if not sessions:
+        return []
+
+    from apps.moderation.models import BlockedUser
+
+    peer_by_session: list[tuple[ChatSession, object]] = []
+    candidate_keys: set[str] = set()
     for s in sessions:
-        peer = s.participants.exclude(actor_key=actor.actor_key).first()
-        if not peer or peer.actor_key in seen:
+        peer = next((p for p in s.participants.all() if p.actor_key != actor.actor_key), None)
+        if peer and peer.actor_key not in candidate_keys:
+            candidate_keys.add(peer.actor_key)
+            peer_by_session.append((s, peer))
+
+    if not candidate_keys:
+        return []
+
+    blocked_keys = set(
+        BlockedUser.objects.filter(blocker_key=actor.actor_key, blocked_key__in=candidate_keys).values_list(
+            "blocked_key", flat=True
+        )
+    ) | set(
+        BlockedUser.objects.filter(blocked_key=actor.actor_key, blocker_key__in=candidate_keys).values_list(
+            "blocker_key", flat=True
+        )
+    )
+
+    user_ids = [k.split(":", 1)[1] for k in candidate_keys if k.startswith("u:") and k not in blocked_keys]
+    users_map = {
+        f"u:{u.id}": u
+        for u in User.objects.filter(id__in=user_ids, is_active=True, deleted_at__isnull=True).select_related(
+            "preferences"
+        )
+    }
+
+    recent = []
+    for s, peer in peer_by_session:
+        if peer.actor_key in blocked_keys:
             continue
-        if are_actors_blocked_sync(actor.actor_key, peer.actor_key):
-            continue
-        seen.add(peer.actor_key)
-        peer_user = _resolve_actor_user(peer.actor_key)
+        peer_user = users_map.get(peer.actor_key)
         allows_requests = True
         if peer_user and hasattr(peer_user, "preferences"):
             allows_requests = bool(peer_user.preferences.allow_friend_requests)
