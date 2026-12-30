@@ -5,6 +5,7 @@ from apps.core.views import (
     HealthCheckView,
     PublicStatusView,
     SupportTicketsView,
+    VisitTelemetryView,
 )
 
 urlpatterns = [
@@ -13,4 +14,5 @@ urlpatterns = [
     path("bootstrap/", BootstrapView.as_view(), name="core-bootstrap"),
     path("contact/", ContactSubmitView.as_view(), name="core-contact"),
     path("support-tickets/", SupportTicketsView.as_view(), name="core-support-tickets"),
+    path("telemetry/visit/", VisitTelemetryView.as_view(), name="core-telemetry-visit"),
 ]

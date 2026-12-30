@@ -29,8 +29,15 @@ class RegisterSerializer(serializers.Serializer):
 
 
 class LoginSerializer(serializers.Serializer):
-    email = serializers.EmailField()
+    email = serializers.CharField(max_length=254, required=False, allow_blank=True)
+    username = serializers.CharField(max_length=254, required=False, allow_blank=True)
     password = serializers.CharField(write_only=True)
+
+    def validate(self, attrs):
+        ident = (attrs.get("email") or attrs.get("username") or "").strip()
+        if not ident:
+            raise serializers.ValidationError({"email": "Email or username is required."})
+        return attrs
 
 
 class AnonymousSessionCreateSerializer(serializers.Serializer):

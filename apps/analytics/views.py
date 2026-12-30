@@ -4,17 +4,20 @@ from datetime import timedelta
 import csv
 import re
 from django.db import connection
-from django.db.models import Avg, Count, Sum
+from django.db.models import Avg, Count, Q, Sum
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.accounts.models import AnonymousSession, User
-from apps.analytics.presence import get_live_presence_stats_sync
-from apps.chat.models import CallQualityMetric, ChatSession
-from apps.community.models import CommunityRoom, Referral, ReferralReward
+from apps.accounts.models import AnonymousSession, User, UserVerification
+from apps.analytics.events import record_activity_sync
+from apps.analytics.models import PageViewEvent, VisitSession
+from apps.analytics.presence import get_live_presence_stats_sync, get_online_actors_snapshot_sync
+from apps.analytics.views_admin import _parse_date_bounds, build_time_series
+from apps.chat.models import CallQualityMetric, ChatParticipant, ChatSession
+from apps.community.models import CommunityRoom, FriendRequest, Friendship, Referral, ReferralReward, RoomMembership
 from apps.core.models import ContactSubmission, Country, FAQItem, Language, PlatformSetting, SupportTicket
 from apps.core.redis_client import get_sync_redis
 from apps.matchmaking.models import MatchQueue
@@ -22,7 +25,7 @@ from apps.moderation.models import AuditLog, ModerationCase, UserBan, UserReport
 from apps.moderation.permissions import AdminRBACPermission, get_user_admin_role
 from apps.notifications.services import notify_user_with_preferences
 from apps.payments.models import Payment
-from apps.subscriptions.models import Subscription
+from apps.subscriptions.models import PremiumEntitlement, Subscription
 
 
 def _paginate_qs(request, qs, default_limit: int = 50):
@@ -57,16 +60,40 @@ class AdminOverviewView(APIView):
 
     def get(self, request):
         now = timezone.now()
+        local_now = timezone.localtime(now)
+        today_start = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        week_start = today_start - timedelta(days=7)
+        month_start = today_start - timedelta(days=30)
+
         r = get_sync_redis()
         presence = get_live_presence_stats_sync()
+        online_actors = get_online_actors_snapshot_sync()
+        online_registered = sum(1 for item in online_actors if item["actor_key"].startswith("u:"))
+
+        reg_qs = User.objects.filter(deleted_at__isnull=True)
+        total_registered = reg_qs.count()
+        total_active_registered = reg_qs.filter(is_active=True).count()
+        offline_registered = max(0, total_active_registered - online_registered)
 
         total_matches = ChatSession.objects.count()
+        total_friendships = Friendship.objects.count()
+        pending_requests = FriendRequest.objects.filter(status="pending").count()
         match_attempts = int(r.get("stats:match_attempts") or total_matches or 0)
         connection_failures = int(r.get("stats:connection_failures") or 0)
         success_rate = round((total_matches / match_attempts) * 100, 1) if match_attempts > 0 else 100.0
         avg_dur = ChatSession.objects.filter(status="ended").aggregate(avg=Avg("duration_seconds"))["avg"] or 0
         revenue_paise = Payment.objects.filter(status="captured").aggregate(total=Sum("amount_paise"))["total"] or 0
         mode_counts = _active_mode_counts()
+
+        total_website_visits = VisitSession.objects.count()
+        total_page_views = PageViewEvent.objects.count()
+        avg_web_dur = VisitSession.objects.aggregate(avg=Avg("duration_seconds"))["avg"] or 0
+        room_occupancy = 0
+        for rm_slug in CommunityRoom.objects.filter(is_active=True).values_list("slug", flat=True):
+            room_occupancy += int(r.scard(f"room:online:{rm_slug}") or 0)
+
+        period_raw = str(request.query_params.get("period", "daily")).strip().lower()
+        period, growth_series = build_time_series(period_raw, now)
 
         db_ok = True
         try:
@@ -82,12 +109,28 @@ class AdminOverviewView(APIView):
         return Response(
             {
                 "role": get_user_admin_role(request.user),
+                "period": period,
+                "growth_series": growth_series,
                 "metrics": {
-                    "registered_users": User.objects.filter(deleted_at__isnull=True).count(),
+                    "registered_users": total_registered,
+                    "total_active_users": total_active_registered,
                     "active_anonymous_sessions": AnonymousSession.objects.filter(
                         is_active=True, expires_at__gt=now
                     ).count(),
                     "online_users": presence["online_total"],
+                    "online_registered_users": online_registered,
+                    "offline_users": offline_registered,
+                    "new_users_today": reg_qs.filter(created_at__gte=today_start).count(),
+                    "new_users_week": reg_qs.filter(created_at__gte=week_start).count(),
+                    "new_users_month": reg_qs.filter(created_at__gte=month_start).count(),
+                    "total_user_connections": total_matches + total_friendships,
+                    "total_friendships": total_friendships,
+                    "active_connections": mode_counts["video"] + mode_counts["voice"] + mode_counts["text"] + room_occupancy,
+                    "pending_connection_requests": pending_requests,
+                    "total_website_visits": total_website_visits,
+                    "total_page_views": total_page_views,
+                    "total_sessions": total_matches + total_website_visits,
+                    "avg_website_session_seconds": round(float(avg_web_dur), 1),
                     "active_video_calls": mode_counts["video"],
                     "active_voice_calls": mode_counts["voice"],
                     "active_text_chats": mode_counts["text"],
@@ -200,13 +243,22 @@ class AdminResolveModerationCaseView(APIView):
                 case.target_anonymous_session.save(update_fields=["is_active", "revoked_at"])
 
         case.save()
+        role = get_user_admin_role(request.user) or "moderator"
         AuditLog.objects.create(
             actor_user=request.user,
-            actor_role=get_user_admin_role(request.user) or "moderator",
+            actor_role=role,
             action=f"admin.case_{action}",
             target_type="ModerationCase",
             target_id=str(case.id),
             metadata_json={"notes": notes},
+        )
+        record_activity_sync(
+            event_type=f"admin.case_{action}",
+            category="admin",
+            actor_key=f"u:{request.user.id}",
+            actor_label=request.user.display_handle or request.user.email,
+            target_key=case.target_key,
+            summary=f"Moderation case resolved ({action}).",
         )
         return Response({"resolved": True, "status": case.status})
 
@@ -268,6 +320,14 @@ class AdminAppealReviewView(APIView):
             target_type="UserBan",
             target_id=str(ban.id),
         )
+        record_activity_sync(
+            event_type=f"admin.appeal_{decision}",
+            category="admin",
+            actor_key=f"u:{request.user.id}",
+            actor_label=request.user.display_handle or request.user.email,
+            target_key=ban.target_key,
+            summary=f"Ban appeal {decision}d.",
+        )
         return Response({"appeal_status": ban.appeal_status, "is_active": ban.is_active})
 
 
@@ -276,25 +336,106 @@ class AdminUsersView(APIView):
     required_roles = ("super_admin", "moderator", "support_agent")
 
     def get(self, request):
-        users, total, limit, offset = _paginate_qs(
-            request, User.objects.filter(deleted_at__isnull=True).order_by("-created_at")
+        q = str(request.query_params.get("q", "")).strip()
+        status_f = str(request.query_params.get("status", "all")).strip().lower()
+        start_dt, end_dt = _parse_date_bounds(request)
+
+        qs = User.objects.filter(deleted_at__isnull=True).select_related("profile", "verification").order_by("-created_at")
+        if q:
+            qs = qs.filter(
+                Q(email__icontains=q)
+                | Q(display_handle__icontains=q)
+                | Q(profile__display_name__icontains=q)
+                | Q(id__icontains=q)
+            )
+        if status_f == "active":
+            qs = qs.filter(is_active=True)
+        elif status_f in ("suspended", "inactive"):
+            qs = qs.filter(is_active=False)
+        elif status_f == "banned":
+            qs = qs.filter(bans__is_active=True).distinct()
+        elif status_f == "verified":
+            qs = qs.filter(is_verified=True)
+        elif status_f == "unverified":
+            qs = qs.filter(is_verified=False)
+        elif status_f == "staff":
+            qs = qs.filter(Q(is_staff=True) | Q(is_superuser=True))
+
+        if start_dt:
+            qs = qs.filter(created_at__gte=start_dt)
+        if end_dt:
+            qs = qs.filter(created_at__lte=end_dt)
+
+        if request.query_params.get("export") == "csv":
+            export_rows = list(qs[:500])
+            resp = HttpResponse(content_type="text/csv")
+            resp["Content-Disposition"] = 'attachment; filename="spokemint-registered-users.csv"'
+            writer = csv.writer(resp)
+            writer.writerow(["ID", "Email", "Handle", "DisplayName", "Country", "Verified", "Active", "Staff", "LastLogin", "CreatedAt"])
+            for u in export_rows:
+                prof = getattr(u, "profile", None)
+                writer.writerow([
+                    _csv_safe(str(u.id)),
+                    _csv_safe(u.email),
+                    _csv_safe(u.display_handle),
+                    _csv_safe(prof.display_name if prof else u.display_handle),
+                    _csv_safe(prof.country_code if prof else "US"),
+                    _csv_safe(u.is_verified),
+                    _csv_safe(u.is_active),
+                    _csv_safe(u.is_staff),
+                    _csv_safe(u.last_login.isoformat() if u.last_login else ""),
+                    _csv_safe(u.created_at.isoformat()),
+                ])
+            return resp
+
+        users, total, limit, offset = _paginate_qs(request, qs, default_limit=25)
+        user_list = list(users)
+        actor_keys = [f"u:{u.id}" for u in user_list]
+        user_ids = [u.id for u in user_list]
+
+        r = get_sync_redis()
+        chat_counts = dict(
+            ChatParticipant.objects.filter(user_id__in=user_ids).values("user_id").annotate(c=Count("id")).values_list("user_id", "c")
         )
+        rep_counts = dict(
+            UserReport.objects.filter(reported_key__in=actor_keys).values("reported_key").annotate(c=Count("id")).values_list("reported_key", "c")
+        )
+        active_ban_uids = set(
+            UserBan.objects.filter(user_id__in=user_ids, is_active=True).values_list("user_id", flat=True)
+        )
+        friend_rows = Friendship.objects.filter(Q(user_a_key__in=actor_keys) | Q(user_b_key__in=actor_keys)).values_list("user_a_key", "user_b_key")
+        friend_map: dict[str, int] = {}
+        for ak_a, ak_b in friend_rows:
+            friend_map[ak_a] = friend_map.get(ak_a, 0) + 1
+            friend_map[ak_b] = friend_map.get(ak_b, 0) + 1
+
         return Response(
             {
                 "total": total,
                 "limit": limit,
                 "offset": offset,
                 "users": [
-                    {
-                        "id": str(u.id),
-                        "email": u.email,
-                        "display_handle": u.display_handle,
-                        "is_verified": u.is_verified,
-                        "is_active": u.is_active,
-                        "is_staff": u.is_staff,
-                        "created_at": u.created_at.isoformat(),
-                    }
-                    for u in users
+                    (lambda u_item: (lambda ak, prof, verif: {
+                        "id": str(u_item.id),
+                        "actor_key": ak,
+                        "email": u_item.email,
+                        "display_handle": u_item.display_handle,
+                        "display_name": prof.display_name if prof else u_item.display_handle,
+                        "country_code": prof.country_code if prof else "US",
+                        "language_code": prof.language_code if prof else "en",
+                        "is_verified": u_item.is_verified,
+                        "phone_verified": bool(verif and verif.phone_verified),
+                        "is_active": u_item.is_active,
+                        "is_banned": u_item.id in active_ban_uids,
+                        "is_staff": u_item.is_staff,
+                        "is_online": bool(r.zscore("presence:online", ak)),
+                        "last_login": u_item.last_login.isoformat() if u_item.last_login else None,
+                        "created_at": u_item.created_at.isoformat(),
+                        "sessions_count": int(chat_counts.get(u_item.id, 0)),
+                        "friends_count": int(friend_map.get(ak, 0)),
+                        "reports_received": int(rep_counts.get(ak, 0)),
+                    })(f"u:{u_item.id}", getattr(u_item, "profile", None), getattr(u_item, "verification", None)))(u)
+                    for u in user_list
                 ],
             }
         )
@@ -319,6 +460,14 @@ class AdminToggleUserActiveView(APIView):
             target_type="User",
             target_id=str(user.id),
             metadata_json={"is_active": user.is_active},
+        )
+        record_activity_sync(
+            event_type="admin.user_toggled",
+            category="admin",
+            actor_key=f"u:{request.user.id}",
+            actor_label=request.user.display_handle or request.user.email,
+            target_key=f"u:{user.id}",
+            summary=f"Toggled user active={user.is_active}.",
         )
         return Response({"id": str(user.id), "is_active": user.is_active})
 
@@ -758,3 +907,92 @@ class AdminCommunityRoomsView(APIView):
         rm.is_active = not rm.is_active
         rm.save(update_fields=["is_active"])
         return Response({"id": str(rm.id), "is_active": rm.is_active})
+
+
+class AdminRefundReviewView(APIView):
+    permission_classes = [AdminRBACPermission]
+    required_roles = ("super_admin", "finance_admin")
+
+    def post(self, request, payment_id):
+        decision = str(request.data.get("decision", "")).strip().lower()
+        if decision not in ("approve", "reject"):
+            return Response({"detail": "decision must be 'approve' or 'reject'."}, status=status.HTTP_400_BAD_REQUEST)
+        payment = Payment.objects.filter(id=payment_id).select_related("subscription", "user").first()
+        if not payment:
+            return Response({"detail": "Payment not found."}, status=status.HTTP_404_NOT_FOUND)
+        if payment.status not in ("refund_requested", "captured"):
+            return Response({"detail": "Payment is not eligible for refund review."}, status=status.HTTP_400_BAD_REQUEST)
+
+        if decision == "approve":
+            payment.status = "refunded"
+            payment.refund_status = "approved"
+            payment.save(update_fields=["status", "refund_status"])
+            sub = payment.subscription
+            sub.status = "refunded"
+            sub.save(update_fields=["status"])
+            PremiumEntitlement.objects.filter(subscription=sub).update(valid_until=timezone.now())
+        else:
+            payment.status = "captured"
+            payment.refund_status = "rejected"
+            payment.save(update_fields=["status", "refund_status"])
+
+        AuditLog.objects.create(
+            actor_user=request.user,
+            actor_role=get_user_admin_role(request.user) or "finance_admin",
+            action=f"admin.refund_{decision}",
+            target_type="Payment",
+            target_id=str(payment.id),
+            metadata_json={"order_id": payment.order_id, "decision": decision},
+        )
+        record_activity_sync(
+            event_type=f"admin.refund_{decision}",
+            category="admin",
+            actor_key=f"u:{request.user.id}",
+            actor_label=request.user.display_handle or request.user.email,
+            target_key=f"u:{payment.user_id}" if payment.user_id else str(payment.id),
+            summary=f"Finance review {decision}d refund for {payment.order_id}.",
+        )
+        if payment.user:
+            notify_user_with_preferences(
+                user=payment.user,
+                pref_key="announcements",
+                title=f"Refund request {decision}d",
+                body=f"Your refund request for order {payment.order_id} was {decision}d by Finance.",
+                category="billing",
+            )
+        return Response({"status": payment.status, "refund_status": payment.refund_status})
+
+
+class AdminRoomModerationView(APIView):
+    permission_classes = [AdminRBACPermission]
+    required_roles = ("super_admin", "moderator")
+
+    def post(self, request, room_id):
+        rm = CommunityRoom.objects.filter(id=room_id).first()
+        if not rm:
+            return Response({"detail": "Room not found."}, status=status.HTTP_404_NOT_FOUND)
+        target_key = str(request.data.get("actor_key", "")).strip()
+        target_alias = str(request.data.get("public_alias", "")).strip()
+        qs = RoomMembership.objects.filter(room=rm)
+        member = qs.filter(actor_key=target_key).first() if target_key else qs.filter(public_alias=target_alias).first()
+        if not member:
+            return Response({"detail": "Room member not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        if "ban" in request.data:
+            member.is_banned = bool(request.data.get("ban"))
+        if "mute_minutes" in request.data:
+            try:
+                mins = max(0, min(10080, int(request.data.get("mute_minutes") or 0)))
+            except (TypeError, ValueError):
+                return Response({"detail": "mute_minutes must be an integer."}, status=status.HTTP_400_BAD_REQUEST)
+            member.muted_until = timezone.now() + timedelta(minutes=mins) if mins > 0 else None
+        member.save(update_fields=["is_banned", "muted_until"])
+        AuditLog.objects.create(
+            actor_user=request.user,
+            actor_role=get_user_admin_role(request.user) or "moderator",
+            action="admin.room_member_moderated",
+            target_type="CommunityRoom",
+            target_id=str(rm.id),
+            metadata_json={"actor_key": member.actor_key, "is_banned": member.is_banned},
+        )
+        return Response({"id": str(member.id), "is_banned": member.is_banned, "muted_until": member.muted_until.isoformat() if member.muted_until else None})

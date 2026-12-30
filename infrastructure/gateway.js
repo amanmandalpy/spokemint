@@ -17,7 +17,8 @@ const FRONTEND_PORT = Number(process.env.FRONTEND_PORT || 3000);
 function isBackendPath(urlPath = "/") {
   return (
     urlPath.startsWith("/api/") ||
-    urlPath.startsWith("/admin") ||
+    urlPath === "/admin" ||
+    urlPath.startsWith("/admin/") ||
     urlPath.startsWith("/static/") ||
     urlPath.startsWith("/ws/")
   );

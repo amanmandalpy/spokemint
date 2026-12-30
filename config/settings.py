@@ -342,17 +342,63 @@ DEEPL_API_KEY = os.environ.get("DEEPL_API_KEY", "")
 LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "none")
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
 FCM_SERVER_KEY = os.environ.get("FCM_SERVER_KEY", "")
+FIREBASE_CREDENTIALS_PATH = os.environ.get("FIREBASE_CREDENTIALS_PATH", "").strip()
 EMAIL_BACKEND = os.environ.get("EMAIL_BACKEND", "django.core.mail.backends.console.EmailBackend")
 DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "no-reply@spokemint.chat")
 
-# Jazzmin Admin Branding
+# Jazzmin Admin Branding & Executive Theme
 JAZZMIN_SETTINGS = {
     "site_title": "Spokemint Admin",
     "site_header": "Spokemint Operations",
     "site_brand": "Spokemint Control",
+    "site_logo": "core/spokemint_logo.svg",
+    "login_logo": "core/spokemint_logo.svg",
+    "site_icon": "core/spokemint_logo.svg",
+    "site_logo_classes": "",
     "welcome_sign": "Spokemint Trust, Safety & Platform Control",
     "copyright": "Spokemint Platform",
+    "custom_css": "core/admin_theme.css",
+    "topmenu_links": [
+        {"name": "Command Center", "url": "/admin-portal", "new_window": False},
+        {"name": "Live Site", "url": "/", "new_window": False},
+    ],
+    "icons": {
+        "auth": "fas fa-users-cog",
+        "auth.Group": "fas fa-user-shield",
+        "accounts": "fas fa-id-badge",
+        "accounts.User": "fas fa-user-check",
+        "accounts.AnonymousSession": "fas fa-user-secret",
+        "analytics": "fas fa-chart-line",
+        "chat": "fas fa-comments",
+        "community": "fas fa-globe",
+        "core": "fas fa-cogs",
+        "matchmaking": "fas fa-random",
+        "moderation": "fas fa-shield-alt",
+        "notifications": "fas fa-bell",
+        "rtc": "fas fa-video",
+        "subscriptions": "fas fa-crown",
+        "token_blacklist": "fas fa-ban",
+    },
     "show_ui_builder": False,
+}
+
+JAZZMIN_UI_TWEAKS = {
+    "navbar": "navbar-dark",
+    "no_navbar_border": False,
+    "navbar_fixed": True,
+    "sidebar_fixed": True,
+    "sidebar": "sidebar-dark-info",
+    "accent": "accent-info",
+    "sidebar_nav_flat_style": True,
+    "theme": "default",
+    "button_classes": {
+        "primary": "btn-primary",
+        "secondary": "btn-secondary",
+        "info": "btn-info",
+        "warning": "btn-warning",
+        "danger": "btn-danger",
+        "success": "btn-success",
+    },
 }
 
 LOGGING = {

@@ -4,6 +4,7 @@ import { PublicInfoPage } from "@/components/PublicInfoPage";
 export const metadata: Metadata = {
   title: "Account & Data Deletion — Spokemint",
   description: "Instructions for deleting your Spokemint web or Android account and understanding safety metadata retention.",
+  alternates: { canonical: "/account-deletion" },
 };
 
 export default function AccountDeletionPage() {

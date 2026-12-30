@@ -50,6 +50,8 @@ from apps.core.security import (
     hash_token,
 )
 from apps.accounts.models import SecurityEvent, UserVerification
+from apps.analytics.events import record_activity_sync
+from apps.analytics.presence import record_presence_sync, remove_presence_sync
 from apps.moderation.models import AdminRole, AuditLog, UserBan
 from apps.notifications.models import Notification
 from apps.notifications.services import notify_user_with_preferences
@@ -234,6 +236,8 @@ class RegisterView(APIView):
             display_handle=data.get("display_handle") or data["email"].split("@")[0][:24],
             email_verification_token_hash=hash_token(verify_token),
         )
+        user.last_login = timezone.now()
+        user.save(update_fields=["last_login"])
         UserProfile.objects.create(
             user=user,
             display_name=user.display_handle or "Member",
@@ -241,6 +245,24 @@ class RegisterView(APIView):
             language_code=data["language_code"].lower()[:8],
         )
         UserPreferences.objects.create(user=user, preferred_language_code=data["language_code"].lower()[:8])
+
+        # Preserve already-verified 18+ eligibility from the caller's active anonymous session when present
+        raw_anon = request.headers.get("X-Anonymous-Token", "").strip()
+        if raw_anon:
+            anon_sess = AnonymousSession.objects.filter(token_hash=hash_token(raw_anon)).first()
+            if anon_sess and anon_sess.is_valid():
+                anon_consent = UserConsent.objects.filter(anonymous_session=anon_sess).order_by("-consented_at").first()
+                if anon_consent and anon_consent.is_valid_adult():
+                    UserConsent.objects.create(
+                        user=user,
+                        birth_year=anon_consent.birth_year,
+                        age_attested=True,
+                        terms_version=anon_consent.terms_version,
+                        privacy_version=anon_consent.privacy_version,
+                        dpdp_consent=True,
+                        ip_hash=ip_hash,
+                        expires_at=anon_consent.expires_at,
+                    )
 
         send_mail(
             subject="Verify your Spokemint account",
@@ -265,10 +287,18 @@ class RegisterView(APIView):
             summary="Account registered.",
             ip_hash=ip_hash,
         )
+        actor = ActorContext.from_principal(user)
+        record_activity_sync(
+            event_type="user.registered",
+            category="auth",
+            actor_key=actor.actor_key,
+            actor_label=actor.public_alias,
+            summary="New registered user signed up.",
+            metadata={"country_code": data["country_code"].upper()[:2]},
+        )
         if data.get("referral_code"):
             apply_referral_on_register_sync(user, data.get("referral_code", ""), ip_hash)
 
-        actor = ActorContext.from_principal(user)
         payload = {
             "tokens": _issue_jwt_pair(user),
             "actor": _actor_snapshot(actor),
@@ -307,6 +337,13 @@ class VerifyEmailView(APIView):
             summary="Email contact verified.",
             ip_hash=hash_ip(get_client_ip(request)),
         )
+        record_activity_sync(
+            event_type="user.email_verified",
+            category="auth",
+            actor_key=f"u:{user.id}",
+            actor_label=user.display_handle or user.email.split("@")[0],
+            summary="User verified email address.",
+        )
         increment_achievement_sync(f"u:{user.id}", "safety_champion", 1, user=user)
         qualify_referral_on_verify_sync(user)
         notify_user_with_preferences(
@@ -317,6 +354,38 @@ class VerifyEmailView(APIView):
             category="security",
         )
         return Response({"verified": True})
+
+
+class ResendEmailVerificationView(APIView):
+    permission_classes = [IsRegisteredUser]
+
+    def post(self, request):
+        user: User = request.user
+        if user.is_verified:
+            return Response({"already_verified": True, "detail": "Email is already verified."})
+        ip_hash = hash_ip(get_client_ip(request))
+        allowed, _ = RedisRateLimiter.check_sync(
+            f"resend_verify:{user.id}:{ip_hash}", limit=3, window_seconds=900
+        )
+        if not allowed:
+            return Response(
+                {"detail": "Please wait 15 minutes before requesting another verification email."},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        verify_token = generate_opaque_token("vrf_")
+        user.email_verification_token_hash = hash_token(verify_token)
+        user.save(update_fields=["email_verification_token_hash"])
+        send_mail(
+            subject="Verify your Spokemint account",
+            message=f"Verify your email with token: {verify_token}",
+            from_email=settings.DEFAULT_FROM_EMAIL,
+            recipient_list=[user.email],
+            fail_silently=True,
+        )
+        payload = {"sent": True}
+        if settings.DEBUG:
+            payload["debug_verification_token"] = verify_token
+        return Response(payload)
 
 
 class LoginView(APIView):
@@ -339,21 +408,42 @@ class LoginView(APIView):
 
         serializer = LoginSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        email = serializer.validated_data["email"].strip().lower()
+        raw_ident = (
+            serializer.validated_data.get("email") or serializer.validated_data.get("username") or ""
+        ).strip().lower()
         password = serializer.validated_data["password"]
 
-        user = User.objects.filter(email__iexact=email, deleted_at__isnull=True).first()
+        if "@" in raw_ident:
+            user = User.objects.filter(email__iexact=raw_ident, deleted_at__isnull=True).first()
+        else:
+            candidates = list(User.objects.filter(display_handle__iexact=raw_ident, deleted_at__isnull=True)[:2])
+            user = candidates[0] if len(candidates) == 1 else None
         if not user or not user.check_password(password):
-            return Response({"detail": "Invalid email or password."}, status=status.HTTP_401_UNAUTHORIZED)
-        if not user.is_active:
+            return Response({"detail": "Invalid email/username or password."}, status=status.HTTP_401_UNAUTHORIZED)
+        has_active_ban = (
+            UserBan.objects.filter(Q(user=user) | Q(target_key=f"u:{user.id}"), is_active=True)
+            .filter(Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now()))
+            .exists()
+        )
+        if not user.is_active or has_active_ban:
             return Response({"detail": "Account is suspended or disabled."}, status=status.HTTP_403_FORBIDDEN)
 
+        user.last_login = timezone.now()
+        user.save(update_fields=["last_login"])
         actor = ActorContext.from_principal(user)
+        record_presence_sync(actor.actor_key, mode="idle")
         _record_security_event(
             user=user,
             event_type="login",
-            summary="Signed in with Google.",
+            summary="Signed in with email/password.",
             ip_hash=ip_hash,
+        )
+        record_activity_sync(
+            event_type="user.login",
+            category="auth",
+            actor_key=actor.actor_key,
+            actor_label=actor.public_alias,
+            summary="Signed in with email and password.",
         )
         return Response({"tokens": _issue_jwt_pair(user), "actor": _actor_snapshot(actor)})
 
@@ -362,11 +452,20 @@ class LogoutView(APIView):
     permission_classes = [permissions.IsAuthenticated]
 
     def post(self, request):
+        actor = ActorContext.from_principal(request.user)
+        remove_presence_sync(actor.actor_key)
         if getattr(request.user, "is_anonymous_session", False):
             session = request.user.anonymous_session
             session.is_active = False
             session.revoked_at = timezone.now()
             session.save(update_fields=["is_active", "revoked_at"])
+            record_activity_sync(
+                event_type="user.logout",
+                category="auth",
+                actor_key=actor.actor_key,
+                actor_label=actor.public_alias,
+                summary="Anonymous session signed out.",
+            )
             return Response({"logged_out": True})
 
         refresh_raw = request.data.get("refresh")
@@ -376,6 +475,13 @@ class LogoutView(APIView):
                 token.blacklist()
             except Exception:
                 pass
+        record_activity_sync(
+            event_type="user.logout",
+            category="auth",
+            actor_key=actor.actor_key,
+            actor_label=actor.public_alias,
+            summary="Registered user logged out.",
+        )
         return Response({"logged_out": True})
 
 
@@ -441,12 +547,22 @@ class GoogleSignInView(APIView):
         if user.deleted_at is not None or not user.is_active:
             return Response({"detail": "Account disabled."}, status=status.HTTP_403_FORBIDDEN)
 
+        user.last_login = timezone.now()
+        user.save(update_fields=["last_login"])
         actor = ActorContext.from_principal(user)
+        record_presence_sync(actor.actor_key, mode="idle")
         _record_security_event(
             user=user,
             event_type="login",
             summary="Signed in with Google.",
             ip_hash=ip_hash,
+        )
+        record_activity_sync(
+            event_type="user.login",
+            category="auth",
+            actor_key=actor.actor_key,
+            actor_label=actor.public_alias,
+            summary="Signed in with Google OAuth.",
         )
         return Response({"tokens": _issue_jwt_pair(user), "actor": _actor_snapshot(actor)})
 
@@ -513,6 +629,13 @@ class PasswordResetConfirmView(APIView):
             summary="Password was reset via one-time recovery token.",
             ip_hash=hash_ip(get_client_ip(request)),
         )
+        record_activity_sync(
+            event_type="user.password_reset",
+            category="auth",
+            actor_key=f"u:{user.id}",
+            actor_label=user.display_handle or user.email.split("@")[0],
+            summary="Password reset completed via recovery token.",
+        )
         notify_user_with_preferences(
             user=user,
             pref_key="security_alerts",
@@ -566,6 +689,14 @@ class MeView(APIView):
         serializer = ProfileSerializer(profile, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
         serializer.save()
+        record_activity_sync(
+            event_type="user.profile_updated",
+            category="profile",
+            actor_key=actor.actor_key,
+            actor_label=profile.display_name or actor.public_alias,
+            summary="Updated profile details.",
+            metadata={"fields": sorted(list(serializer.validated_data.keys()))},
+        )
         return Response(_actor_snapshot(actor))
 
 
@@ -624,6 +755,13 @@ class AccountDeleteView(APIView):
             target_id=str(user.id),
             ip_hash=ip_hash,
             metadata_json={"retention_days": settings.RETENTION_SESSION_DAYS},
+        )
+        record_activity_sync(
+            event_type="user.deleted",
+            category="auth",
+            actor_key=f"u:{user.id}",
+            actor_label=user.display_handle or "Member",
+            summary="Registered user deleted own account.",
         )
         for token in OutstandingToken.objects.filter(user=user):
             try:
@@ -715,6 +853,13 @@ class ChangePasswordView(APIView):
             severity="warning",
             summary="Account password changed from Security Center.",
             ip_hash=hash_ip(get_client_ip(request)),
+        )
+        record_activity_sync(
+            event_type="user.password_changed",
+            category="auth",
+            actor_key=f"u:{user.id}",
+            actor_label=user.display_handle or user.email.split("@")[0],
+            summary="User changed account password.",
         )
         notify_user_with_preferences(
             user=user,
@@ -809,6 +954,13 @@ class PhoneOTPVerifyView(APIView):
             event_type="phone_verified",
             summary=f"Optional phone contact verified (ending in {data['last4']}).",
             ip_hash=hash_ip(get_client_ip(request)),
+        )
+        record_activity_sync(
+            event_type="user.phone_verified",
+            category="auth",
+            actor_key=f"u:{request.user.id}",
+            actor_label=request.user.display_handle or request.user.email.split("@")[0],
+            summary="Phone contact verified via OTP.",
         )
         increment_achievement_sync(f"u:{request.user.id}", "safety_champion", 1, user=request.user)
         qualify_referral_on_verify_sync(request.user)

@@ -4,6 +4,7 @@ import { PublicInfoPage } from "@/components/PublicInfoPage";
 export const metadata: Metadata = {
   title: "Frequently Asked Questions — Spokemint",
   description: "Answers about anonymous chats, 18+ checks, WebRTC privacy, and Razorpay Premium passes.",
+  alternates: { canonical: "/faq" },
 };
 
 export default function FaqPage() {

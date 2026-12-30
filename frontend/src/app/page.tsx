@@ -580,8 +580,8 @@ export default function HomePage() {
               },
               {
                 icon: Smartphone,
-                title: "Native Flutter Android App",
-                desc: "Seamless Android mobile app sharing the exact same real-time matchmaking, WebRTC rooms, FCM alerts, and Razorpay passes.",
+                title: "Native Kotlin Android App",
+                desc: "Seamless native Android app sharing the exact same real-time matchmaking, WebRTC rooms, Keystore encryption, and Razorpay passes.",
               },
               {
                 icon: Sparkles,

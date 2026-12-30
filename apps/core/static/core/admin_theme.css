@@ -1,0 +1,213 @@
+/* Spokemint Django Admin (Jazzmin AdminLTE v4) — Executive Obsidian & Arctic Slate */
+:root {
+  --sm-bg: #eef2f7;
+  --sm-surface: #ffffff;
+  --sm-sidebar: #090e1c;
+  --sm-sidebar-elevated: #0f172a;
+  --sm-sidebar-hover: #17233d;
+  --sm-border: #cbd5e1;
+  --sm-text: #0f172a;
+  --sm-muted: #475569;
+  --sm-accent: #0284c7;
+  --sm-indigo: #4f46e5;
+  --sm-emerald: #059669;
+}
+
+body.jazzmin-body,
+body.jazzmin-login-page {
+  font-family: "Plus Jakarta Sans", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+/* Main workspace backdrop */
+.app-wrapper,
+.app-main,
+.content-wrapper {
+  background: var(--sm-bg) !important;
+  color: var(--sm-text) !important;
+}
+
+/* Top navigation bar (#jazzy-navbar overrides .bg-body) */
+#jazzy-navbar.app-header {
+  background: linear-gradient(90deg, #090e1c 0%, #0f172a 100%) !important;
+  border-bottom: 1px solid #1e293b !important;
+  color: #f8fafc !important;
+}
+
+#jazzy-navbar .nav-link,
+#jazzy-navbar .nav-link i,
+#jazzy-navbar .navbar-nav .nav-item > a {
+  color: #e2e8f0 !important;
+  font-weight: 600 !important;
+}
+
+#jazzy-navbar .nav-link:hover,
+#jazzy-navbar .nav-link:focus,
+#jazzy-navbar .navbar-nav .nav-item > a:hover {
+  color: #38bdf8 !important;
+  background-color: rgba(56, 189, 248, 0.1) !important;
+  border-radius: 8px !important;
+}
+
+#jazzy-navbar .dropdown-menu {
+  background-color: #0f172a !important;
+  border: 1px solid #334155 !important;
+  box-shadow: 0 16px 32px -8px rgba(2, 6, 23, 0.65) !important;
+}
+
+#jazzy-navbar .dropdown-header {
+  color: #94a3b8 !important;
+}
+
+#jazzy-navbar .dropdown-item {
+  color: #f1f5f9 !important;
+}
+
+#jazzy-navbar .dropdown-item:hover {
+  background-color: #1e293b !important;
+  color: #38bdf8 !important;
+}
+
+/* Left executive sidebar (#jazzy-sidebar) */
+#jazzy-sidebar.app-sidebar {
+  background: linear-gradient(180deg, #090e1c 0%, #0f172a 100%) !important;
+  border-right: 1px solid #1e293b !important;
+}
+
+#jazzy-sidebar .sidebar-brand {
+  background: #070b14 !important;
+  border-bottom: 1px solid #1e293b !important;
+}
+
+#jazzy-logo.brand-link {
+  color: #f8fafc !important;
+  font-weight: 800 !important;
+}
+
+#jazzy-logo .brand-image {
+  box-shadow: none !important;
+  border-radius: 8px !important;
+  opacity: 1 !important;
+}
+
+#jazzy-sidebar .user-panel {
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16) !important;
+}
+
+#jazzy-sidebar .user-panel .info a,
+#jazzy-sidebar .user-panel .info span {
+  color: #e2e8f0 !important;
+  font-weight: 600 !important;
+}
+
+#jazzy-navigation .nav-header {
+  color: #7dd3fc !important;
+  font-size: 0.7rem !important;
+  letter-spacing: 0.06em !important;
+  font-weight: 700 !important;
+  text-transform: uppercase !important;
+  margin-top: 0.75rem !important;
+}
+
+#jazzy-navigation .nav-link {
+  color: #cbd5e1 !important;
+  border-radius: 8px !important;
+  margin: 2px 8px !important;
+}
+
+#jazzy-navigation .nav-link:hover {
+  background-color: var(--sm-sidebar-hover) !important;
+  color: #ffffff !important;
+}
+
+#jazzy-navigation .nav-link.active {
+  background: linear-gradient(90deg, #0284c7, #4f46e5) !important;
+  color: #ffffff !important;
+  font-weight: 700 !important;
+  box-shadow: 0 6px 16px -6px rgba(2, 132, 199, 0.55) !important;
+}
+
+/* Cards & Tables */
+.card {
+  background-color: var(--sm-surface) !important;
+  border: 1px solid var(--sm-border) !important;
+  border-radius: 14px !important;
+  box-shadow: 0 4px 16px -8px rgba(15, 23, 42, 0.12) !important;
+}
+
+.card-header {
+  background-color: #f8fafc !important;
+  border-bottom: 1px solid var(--sm-border) !important;
+  border-radius: 14px 14px 0 0 !important;
+}
+
+.card-title,
+.app-main h1,
+.app-main h2,
+.app-main h3,
+.text-dark {
+  color: #0f172a !important;
+  font-weight: 700 !important;
+}
+
+.table td,
+.table th {
+  color: #1e293b !important;
+  border-color: #e2e8f0 !important;
+  vertical-align: middle !important;
+}
+
+.table a {
+  color: #0369a1 !important;
+  font-weight: 600 !important;
+}
+
+.table a:hover {
+  color: #4338ca !important;
+}
+
+/* Refined Action Buttons */
+.btn-success,
+.addlink.btn-success {
+  background: linear-gradient(135deg, #059669, #0d9488) !important;
+  border-color: #059669 !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+  border-radius: 8px !important;
+}
+
+.btn-info,
+.changelink.btn-info {
+  background: linear-gradient(135deg, #0284c7, #4f46e5) !important;
+  border-color: #0284c7 !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+  border-radius: 8px !important;
+}
+
+.btn-primary {
+  background: linear-gradient(135deg, #0284c7, #4f46e5) !important;
+  border-color: #0284c7 !important;
+  color: #ffffff !important;
+  font-weight: 600 !important;
+  border-radius: 8px !important;
+}
+
+/* Login Page */
+.login-page {
+  background: radial-gradient(circle at 20% 15%, #0f172a 0%, #070b14 70%) !important;
+}
+
+.login-box .card {
+  border: 1px solid #334155 !important;
+  box-shadow: 0 24px 48px -12px rgba(0, 0, 0, 0.6) !important;
+}
+
+.login-logo img {
+  border-radius: 14px !important;
+  max-height: 68px !important;
+}
+
+.breadcrumb {
+  background: transparent !important;
+  color: var(--sm-muted) !important;
+}

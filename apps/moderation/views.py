@@ -8,6 +8,7 @@ from rest_framework.views import APIView
 
 from apps.accounts.actors import ActorContext
 from apps.accounts.models import AnonymousSession, User
+from apps.analytics.events import record_activity_sync
 from apps.chat.models import ChatParticipant, ChatSession
 from apps.core.security import RedisRateLimiter, get_client_ip, hash_ip
 from apps.matchmaking.engine import MatchmakingEngine, actor_group_name
@@ -168,6 +169,15 @@ class SubmitReportView(APIView):
             ip_hash=hash_ip(get_client_ip(request)),
             metadata_json={"category": category, "priority": priority, "risk_score": risk_score},
         )
+        record_activity_sync(
+            event_type="moderation.report_submitted",
+            category="moderation",
+            actor_key=actor.actor_key,
+            actor_label=actor.public_alias,
+            target_key=reported_key,
+            summary=f"Safety report submitted ({category}, priority {priority}).",
+            metadata={"case_id": str(case.id), "category": category, "priority": priority},
+        )
 
         return Response(
             {
@@ -235,6 +245,15 @@ class BlockPeerView(APIView):
                             },
                         },
                     )
+
+        record_activity_sync(
+            event_type="moderation.user_blocked",
+            category="moderation",
+            actor_key=actor.actor_key,
+            actor_label=actor.public_alias,
+            target_key=peer.actor_key,
+            summary="User blocked recent conversation peer.",
+        )
 
         return Response({"blocked": True, "block_id": str(block.id), "created": created})
 

@@ -1,3 +1,4 @@
+import json
 import secrets
 from django.conf import settings
 from django.db import connection
@@ -7,7 +8,9 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.accounts.actors import ActorContext
+from apps.accounts.authentication import AnonymousSessionAuthentication, SpokemintJWTAuthentication
 from apps.analytics.presence import get_live_presence_stats_sync
+from apps.analytics.telemetry import record_visit_hit
 from apps.chat.models import ChatSession
 from apps.core.models import (
     CURATED_INTERESTS,
@@ -103,6 +106,7 @@ class BootstrapView(APIView):
                 },
                 "integrations": {
                     "google_oauth_enabled": bool(settings.GOOGLE_OAUTH_CLIENT_ID),
+                    "google_oauth_client_id": settings.GOOGLE_OAUTH_CLIENT_ID or None,
                     "razorpay_enabled": bool(settings.RAZORPAY_KEY_ID and settings.RAZORPAY_KEY_SECRET),
                     "translation_enabled": bool(
                         settings.TRANSLATION_PROVIDER in ("auto", "mymemory")
@@ -280,3 +284,69 @@ class SupportTicketsView(APIView):
             {"created": True, "ticket_code": tk.ticket_code, "id": str(tk.id)},
             status=status.HTTP_201_CREATED,
         )
+
+
+class VisitTelemetryView(APIView):
+    """Privacy-first website visit & pageview telemetry collector for Admin Analytics."""
+
+    permission_classes = [permissions.AllowAny]
+    authentication_classes = []
+
+    def post(self, request):
+        ip_hash = hash_ip(get_client_ip(request))
+        allowed, _ = RedisRateLimiter.check_sync(f"telemetry:{ip_hash}", limit=180, window_seconds=60)
+        if not allowed:
+            return Response({"recorded": False, "throttled": True}, status=status.HTTP_202_ACCEPTED)
+
+        payload = {}
+        if isinstance(request.data, dict) and request.data:
+            payload = request.data
+        else:
+            try:
+                raw_body = request.body.decode("utf-8", errors="ignore").strip()
+                if raw_body:
+                    loaded = json.loads(raw_body)
+                    if isinstance(loaded, dict):
+                        payload = loaded
+            except Exception:
+                payload = {}
+
+        user = None
+        for auth_cls in (SpokemintJWTAuthentication, AnonymousSessionAuthentication):
+            try:
+                res = auth_cls().authenticate(request)
+                if res and res[0]:
+                    user = res[0]
+                    break
+            except Exception:
+                continue
+
+        visit_key = str(payload.get("visit_key", "")).strip()
+        if not visit_key:
+            return Response({"recorded": False}, status=status.HTTP_400_BAD_REQUEST)
+
+        path = str(payload.get("path", "/"))
+        referrer = str(payload.get("referrer", ""))
+        country = (
+            request.META.get("HTTP_CF_IPCOUNTRY")
+            or str(payload.get("country_code", ""))
+            or "ZZ"
+        )
+        try:
+            duration_delta_s = max(0, min(600, int(payload.get("duration_delta_s") or 0)))
+        except (TypeError, ValueError):
+            duration_delta_s = 0
+        is_pageview = bool(payload.get("is_pageview", True))
+
+        visit = record_visit_hit(
+            visit_key=visit_key,
+            ip_hash=ip_hash,
+            user_agent=request.META.get("HTTP_USER_AGENT", ""),
+            path=path,
+            referrer=referrer,
+            country_code=country,
+            duration_delta_s=duration_delta_s,
+            user=user,
+            is_pageview=is_pageview,
+        )
+        return Response({"recorded": bool(visit)}, status=status.HTTP_202_ACCEPTED)

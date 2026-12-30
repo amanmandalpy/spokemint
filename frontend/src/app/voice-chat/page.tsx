@@ -4,6 +4,7 @@ import { PublicInfoPage } from "@/components/PublicInfoPage";
 export const metadata: Metadata = {
   title: "Random Voice Chat — HD WebRTC Audio Calls",
   description: "Have spontaneous voice conversations worldwide with live audio quality metrics and instant mute/next controls.",
+  alternates: { canonical: "/voice-chat" },
 };
 
 export default function VoiceChatPage() {

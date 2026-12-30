@@ -4,6 +4,7 @@ import { PublicInfoPage } from "@/components/PublicInfoPage";
 export const metadata: Metadata = {
   title: "How Spokemint Works — Instant Random Matchmaking",
   description: "Discover how Spokemint pairs compatible participants using Redis matchmaking, WebRTC media, and 18+ safety controls.",
+  alternates: { canonical: "/how-it-works" },
 };
 
 export default function HowItWorksPage() {

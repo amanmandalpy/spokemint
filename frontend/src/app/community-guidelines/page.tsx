@@ -4,6 +4,7 @@ import { PublicInfoPage } from "@/components/PublicInfoPage";
 export const metadata: Metadata = {
   title: "Community Guidelines — Spokemint",
   description: "Expected behavior and zero-tolerance safety standards across Spokemint text, voice, and video.",
+  alternates: { canonical: "/community-guidelines" },
 };
 
 export default function CommunityGuidelinesPage() {

@@ -4,6 +4,7 @@ import { PublicInfoPage } from "@/components/PublicInfoPage";
 export const metadata: Metadata = {
   title: "Safety Guide & 18+ Protection — Spokemint",
   description: "Best practices, 18+ age eligibility assurance, and reporting tools on Spokemint.",
+  alternates: { canonical: "/safety-guide" },
 };
 
 export default function SafetyGuidePage() {

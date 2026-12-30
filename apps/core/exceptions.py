@@ -24,8 +24,16 @@ def spokemint_exception_handler(exc, context):
 
     detail = response.data
     message = "Request failed."
-    if isinstance(detail, dict) and "detail" in detail:
-        message = str(detail["detail"])
+    if isinstance(detail, dict):
+        if "detail" in detail:
+            message = str(detail["detail"])
+        else:
+            for field, val in detail.items():
+                first = val[0] if isinstance(val, list) and val else val
+                if first:
+                    label = "" if field == "non_field_errors" else f"{field}: "
+                    message = f"{label}{first}" if isinstance(first, str) and not first.endswith(".") else f"{first}"
+                    break
     elif isinstance(detail, list) and detail:
         message = str(detail[0])
 

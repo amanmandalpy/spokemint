@@ -110,11 +110,29 @@ class CallQualityMetricView(APIView):
             if session and not ChatParticipant.objects.filter(session=session, actor_key=actor.actor_key).exists():
                 return Response({"detail": "Not a session participant."}, status=status.HTTP_403_FORBIDDEN)
 
-        rtt_ms = request.data.get("rtt_ms")
-        packet_loss = float(request.data.get("packet_loss_pct") or 0.0)
-        jitter_ms = float(request.data.get("jitter_ms") or 0.0)
-        bitrate_kbps = request.data.get("bitrate_kbps")
-        interruptions = int(request.data.get("audio_interruptions") or 0)
+        def _safe_num(raw, cast, min_val, max_val, field_name):
+            if raw is None or raw == "":
+                return None
+            try:
+                val = cast(raw)
+                return max(min_val, min(max_val, val))
+            except (TypeError, ValueError):
+                raise ValueError(f"Invalid numeric value for {field_name}.")
+
+        try:
+            rtt_ms = _safe_num(request.data.get("rtt_ms"), int, 0, 60000, "rtt_ms")
+            packet_loss = _safe_num(request.data.get("packet_loss_pct"), float, 0.0, 100.0, "packet_loss_pct")
+            jitter_ms = _safe_num(request.data.get("jitter_ms"), float, 0.0, 10000.0, "jitter_ms")
+            bitrate_kbps = _safe_num(request.data.get("bitrate_kbps"), int, 0, 50000, "bitrate_kbps")
+            interruptions = _safe_num(
+                request.data.get("audio_interruptions"), int, 0, 1000, "audio_interruptions"
+            )
+        except ValueError as ve:
+            return Response({"detail": str(ve)}, status=status.HTTP_400_BAD_REQUEST)
+
+        packet_loss = 0.0 if packet_loss is None else packet_loss
+        jitter_ms = 0.0 if jitter_ms is None else jitter_ms
+        interruptions = 0 if interruptions is None else interruptions
         turn_used = bool(request.data.get("turn_relay_used", False))
         tier = str(request.data.get("video_quality_tier", "auto")).lower()
         if tier not in ("auto", "hd", "sd", "low"):
@@ -127,11 +145,11 @@ class CallQualityMetricView(APIView):
         metric = CallQualityMetric.objects.create(
             session=session,
             actor_key=actor.actor_key,
-            rtt_ms=int(rtt_ms) if rtt_ms is not None else None,
-            packet_loss_pct=max(0.0, min(100.0, packet_loss)),
-            jitter_ms=max(0.0, jitter_ms),
-            bitrate_kbps=int(bitrate_kbps) if bitrate_kbps is not None else None,
-            audio_interruptions=max(0, min(1000, interruptions)),
+            rtt_ms=rtt_ms,
+            packet_loss_pct=packet_loss,
+            jitter_ms=jitter_ms,
+            bitrate_kbps=bitrate_kbps,
+            audio_interruptions=interruptions,
             turn_relay_used=turn_used,
             video_quality_tier=tier,
             connection_status=conn_status,

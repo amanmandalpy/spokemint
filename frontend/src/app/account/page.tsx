@@ -487,11 +487,38 @@ export default function AccountPage() {
               {actor?.trust?.trust_disclaimer || "Verifies reachable contact channels only — NOT government ID verification."}
             </p>
             <div className="grid gap-3 sm:grid-cols-2 text-xs">
-              <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between gap-2">
                 <span>Email Verified</span>
-                <span className={actor?.trust?.email_verified ? "text-emerald-500 dark:text-emerald-400 font-bold" : "text-amber-500 dark:text-amber-400"}>
-                  {actor?.trust?.email_verified ? "Verified ✓" : "Unverified"}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className={actor?.trust?.email_verified ? "text-emerald-600 dark:text-emerald-400 font-bold" : "text-amber-600 dark:text-amber-400"}>
+                    {actor?.trust?.email_verified ? "Verified ✓" : "Unverified"}
+                  </span>
+                  {actor?.actor_type === "registered" && !actor?.trust?.email_verified && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setErr("");
+                        setMsg("");
+                        try {
+                          const res = await apiFetch<{ debug_verification_token?: string }>("/auth/verify-email/resend/", {
+                            method: "POST",
+                            body: JSON.stringify({}),
+                          });
+                          setMsg(
+                            res.debug_verification_token
+                              ? `Verification token re-sent (dev debug: ${res.debug_verification_token})`
+                              : "Verification instructions sent to your inbox."
+                          );
+                        } catch (e) {
+                          setErr(e instanceof Error ? e.message : "Could not resend verification email.");
+                        }
+                      }}
+                      className="rounded-lg bg-sky-500/15 px-2 py-1 text-[11px] font-bold text-sky-600 dark:text-sky-400"
+                    >
+                      Resend
+                    </button>
+                  )}
+                </div>
               </div>
               <div className="rounded-xl border border-slate-200 dark:border-slate-700 p-3 flex items-center justify-between">
                 <span>Phone Verified (Optional)</span>

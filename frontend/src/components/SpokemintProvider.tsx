@@ -1,8 +1,9 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { usePathname } from "next/navigation";
 import { LangCode, SUPPORTED_LANGUAGES, TRANSLATIONS, TranslationBundle } from "@/i18n/translations";
-import { ActorSnapshot, apiFetch, BootstrapData, ensureActorSession } from "@/services/api";
+import { ActorSnapshot, apiFetch, BootstrapData, ensureActorSession, getApiBase, loadCredentials } from "@/services/api";
 
 export interface NotificationItem {
   id: string;
@@ -63,6 +64,9 @@ export function SpokemintProvider({ children }: { children: React.ReactNode }) {
   const langRef = useRef<LangCode>("en");
   langRef.current = lang;
   const swRegRef = useRef<ServiceWorkerRegistration | null>(null);
+  const pathname = usePathname();
+  const visitKeyRef = useRef<string>("");
+  const lastVisitPingRef = useRef<number>(0);
 
   const applyTheme = useCallback((next: "dark" | "light") => {
     setTheme(next);
@@ -212,6 +216,61 @@ export function SpokemintProvider({ children }: { children: React.ReactNode }) {
     refreshNotifications();
   }, [refreshNotifications]);
 
+  // Privacy-respecting website analytics telemetry (pageview + dwell duration, no PII)
+  useEffect(() => {
+    if (typeof window === "undefined" || !pathname || pathname.startsWith("/admin-portal")) return;
+    if (!visitKeyRef.current) {
+      const existing = window.sessionStorage.getItem("spokemint_visit_key");
+      const generated = existing || (typeof crypto !== "undefined" && crypto.randomUUID ? crypto.randomUUID() : `vs_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
+      visitKeyRef.current = generated;
+      window.sessionStorage.setItem("spokemint_visit_key", generated);
+    }
+    const now = Date.now();
+    const elapsedSec = lastVisitPingRef.current ? Math.min(600, Math.max(0, Math.round((now - lastVisitPingRef.current) / 1000))) : 0;
+    lastVisitPingRef.current = now;
+    const creds = loadCredentials();
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (creds.jwtAccess) headers.Authorization = `Bearer ${creds.jwtAccess}`;
+    else if (creds.anonToken) headers["X-Anonymous-Token"] = creds.anonToken;
+
+    fetch(`${getApiBase()}/core/telemetry/visit/`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        visit_key: visitKeyRef.current,
+        path: pathname,
+        referrer: window.localStorage.getItem("spokemint_ref_code")
+          ? `referral:${window.localStorage.getItem("spokemint_ref_code")}`
+          : document.referrer || "",
+        duration_delta_s: elapsedSec,
+        is_pageview: true,
+      }),
+      keepalive: true,
+    }).catch(() => {});
+  }, [pathname]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const flushDwell = () => {
+      if (!visitKeyRef.current || !pathname || pathname.startsWith("/admin-portal")) return;
+      const now = Date.now();
+      const delta = lastVisitPingRef.current ? Math.min(600, Math.max(0, Math.round((now - lastVisitPingRef.current) / 1000))) : 0;
+      if (delta < 2) return;
+      lastVisitPingRef.current = now;
+      const payload = JSON.stringify({
+        visit_key: visitKeyRef.current,
+        path: pathname,
+        duration_delta_s: delta,
+        is_pageview: false,
+      });
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon(`${getApiBase()}/core/telemetry/visit/`, payload);
+      }
+    };
+    window.addEventListener("pagehide", flushDwell);
+    return () => window.removeEventListener("pagehide", flushDwell);
+  }, [pathname]);
+
   // Monitor browser online/offline state & tab focus to keep Web + Android state synchronized
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -243,8 +302,15 @@ export function SpokemintProvider({ children }: { children: React.ReactNode }) {
   }, [loadBootstrap, refreshActor, refreshNotifications]);
 
   const toggleTheme = useCallback(() => {
-    applyTheme(theme === "dark" ? "light" : "dark");
-  }, [theme, applyTheme]);
+    const next = theme === "dark" ? "light" : "dark";
+    applyTheme(next);
+    if (actor) {
+      apiFetch("/auth/preferences/", {
+        method: "PATCH",
+        body: JSON.stringify({ theme_preference: next }),
+      }).catch(() => {});
+    }
+  }, [theme, applyTheme, actor]);
 
   const installPwa = useCallback(async () => {
     if (!installEvent) return;

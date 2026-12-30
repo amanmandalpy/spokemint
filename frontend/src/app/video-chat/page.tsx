@@ -4,6 +4,7 @@ import { PublicInfoPage } from "@/components/PublicInfoPage";
 export const metadata: Metadata = {
   title: "Random Video Chat — Encrypted 1-on-1 WebRTC",
   description: "Face-to-face encrypted WebRTC video conversations with Safe Blur privacy shield, camera controls, and PiP.",
+  alternates: { canonical: "/video-chat" },
 };
 
 export default function VideoChatPage() {

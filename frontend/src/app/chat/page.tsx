@@ -153,6 +153,10 @@ function ChatWorkspaceInner() {
   const [peerReconnectingBanner, setPeerReconnectingBanner] = useState<string>("");
   const [audioBars, setAudioBars] = useState<number[]>([20, 35, 25, 45, 30]);
   const [mediaError, setMediaError] = useState("");
+  const [peerMediaState, setPeerMediaState] = useState<{ micMuted: boolean; camOff: boolean }>({
+    micMuted: false,
+    camOff: false,
+  });
   const [escConfirm, setEscConfirm] = useState(false);
   const [autoMatchNext, setAutoMatchNext] = useState(true);
   const [remoteVideoReady, setRemoteVideoReady] = useState(false);
@@ -698,6 +702,7 @@ function ChatWorkspaceInner() {
             setFriendStatus("");
             setFbSubmitted(false);
             setPeerReconnectingBanner("");
+            setPeerMediaState({ micMuted: false, camOff: false });
             setMatchInfo(payload);
             setMatchState("matched");
             setIcebreakers(payload.icebreakers || []);
@@ -784,6 +789,7 @@ function ChatWorkspaceInner() {
           case "session.peer_left":
           case "session.ended": {
             setPeerReconnectingBanner("");
+            setPeerMediaState({ micMuted: false, camOff: false });
             cleanupPeerConnection(false);
             activeSessionIdRef.current = null;
             setPeerTyping(false);
@@ -857,6 +863,12 @@ function ChatWorkspaceInner() {
                 pendingCandidatesRef.current.push(data.candidate);
               }
             }
+            break;
+          case "rtc.media_state":
+            setPeerMediaState({
+              micMuted: Boolean(data.mic_muted),
+              camOff: Boolean(data.cam_off),
+            });
             break;
           case "rtc.reconnect":
             if (pcRef.current) {
@@ -1218,6 +1230,7 @@ function ChatWorkspaceInner() {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+      <h1 className="sr-only">Spokemint Live Random Chat Workspace</h1>
       <AgeGateModal
         open={Boolean(actor && !actor.age_eligible)}
         onApproved={(updatedActor) => setActor(updatedActor)}
@@ -1508,7 +1521,7 @@ function ChatWorkspaceInner() {
       )}
 
       {peerReconnectingBanner && (
-        <div className="mb-4 rounded-2xl border border-amber-400/40 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-300">
+        <div className="mb-4 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
           {peerReconnectingBanner}
         </div>
       )}
@@ -1627,6 +1640,20 @@ function ChatWorkspaceInner() {
                     </div>
                   )}
                 </div>
+                {matchState === "matched" && (peerMediaState.micMuted || peerMediaState.camOff) && (
+                  <div className="absolute top-4 right-4 z-20 flex flex-wrap gap-1.5">
+                    {peerMediaState.micMuted && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-900/85 border border-rose-400/40 px-2.5 py-1 text-[11px] font-semibold text-rose-300">
+                        <MicOff className="h-3 w-3" /> Partner Muted
+                      </span>
+                    )}
+                    {peerMediaState.camOff && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-900/85 border border-amber-400/40 px-2.5 py-1 text-[11px] font-semibold text-amber-300">
+                        <CameraOff className="h-3 w-3" /> Partner Camera Off
+                      </span>
+                    )}
+                  </div>
+                )}
               </>
             ) : (
               <div className="flex flex-col items-center justify-center p-8 text-center space-y-5 bg-gradient-to-br from-[#070d20] to-[#181236] w-full h-full">
@@ -1653,6 +1680,11 @@ function ChatWorkspaceInner() {
                   <p className={`text-xs mt-1 ${qualityBadgeColor}`}>
                     {matchState === "matched" ? `${rtcQuality.label} (ICE: ${iceStatus})` : rtcQuality.label}
                   </p>
+                  {matchState === "matched" && peerMediaState.micMuted && (
+                    <p className="mt-1 inline-flex items-center gap-1 rounded-full bg-rose-500/20 px-2.5 py-0.5 text-[11px] font-semibold text-rose-300">
+                      <MicOff className="h-3 w-3" /> Partner Microphone Muted
+                    </p>
+                  )}
                 </div>
                 {autoplayBlocked && matchState === "matched" && (
                   <button
@@ -1998,7 +2030,9 @@ function ChatWorkspaceInner() {
                       </p>
                     )}
                     {m.translationNote && (
-                      <p className="mt-1 text-[10px] text-amber-300">{m.translationNote}</p>
+                      <p className={`mt-1 text-[10px] ${m.sender === "me" ? "text-amber-200" : "text-amber-700 dark:text-amber-300"}`}>
+                        {m.translationNote}
+                      </p>
                     )}
                     <div className="mt-1 flex items-center justify-end gap-2 text-[10px] opacity-70">
                       {m.reaction && <span>{m.reaction}</span>}
@@ -2112,7 +2146,7 @@ function ChatWorkspaceInner() {
           </div>
 
           {warningText && (
-            <div role="alert" className="mx-4 mb-2 rounded-xl bg-amber-500/15 border border-amber-500/40 px-3 py-1.5 text-[11px] text-amber-400">
+            <div role="alert" className="mx-4 mb-2 rounded-xl bg-amber-500/15 border border-amber-500/40 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-300">
               {warningText}
             </div>
           )}

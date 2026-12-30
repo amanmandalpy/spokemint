@@ -12,6 +12,8 @@ from django.conf import settings
 from django.utils import timezone
 
 from apps.accounts.actors import ActorContext
+from apps.analytics.consumers import build_live_admin_snapshot_sync
+from apps.analytics.events import push_admin_live_payload_async
 from apps.analytics.presence import (
     get_live_presence_stats_async,
     record_presence_async,
@@ -77,6 +79,7 @@ class SpokemintChatConsumer(AsyncJsonWebsocketConsumer):
             "presence_watchers",
             {"type": "spokemint.push", "payload": {"type": "presence.stats", **stats}},
         )
+        await push_admin_live_payload_async(await sync_to_async(build_live_admin_snapshot_sync)())
 
     async def disconnect(self, close_code):
         if not hasattr(self, "actor_key"):
@@ -138,6 +141,7 @@ class SpokemintChatConsumer(AsyncJsonWebsocketConsumer):
             "presence_watchers",
             {"type": "spokemint.push", "payload": {"type": "presence.stats", **stats}},
         )
+        await push_admin_live_payload_async(await sync_to_async(build_live_admin_snapshot_sync)())
 
     async def _end_disconnect_immediately(self):
         session_id, peer_keys = await MatchmakingEngine.end_active_session(

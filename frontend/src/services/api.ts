@@ -139,6 +139,7 @@ export interface BootstrapData {
   };
   integrations?: {
     google_oauth_enabled: boolean;
+    google_oauth_client_id?: string | null;
     razorpay_enabled: boolean;
     translation_enabled: boolean;
     ai_starters_llm_enabled?: boolean;

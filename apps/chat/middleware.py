@@ -50,8 +50,9 @@ def _lookup_user(user_id: str):
 def _lookup_anon_by_id(session_id: str):
     session = AnonymousSession.objects.filter(id=session_id, is_active=True).first()
     if session and session.is_valid():
-        session.last_seen_at = timezone.now()
-        session.save(update_fields=["last_seen_at"])
+        now = timezone.now()
+        if (now - session.last_seen_at).total_seconds() >= 60:
+            AnonymousSession.objects.filter(id=session.id).update(last_seen_at=now)
         return session
     return None
 
@@ -63,8 +64,9 @@ def _lookup_anon_by_raw(raw_token: str):
         is_active=True,
     ).first()
     if session and session.is_valid():
-        session.last_seen_at = timezone.now()
-        session.save(update_fields=["last_seen_at"])
+        now = timezone.now()
+        if (now - session.last_seen_at).total_seconds() >= 60:
+            AnonymousSession.objects.filter(id=session.id).update(last_seen_at=now)
         return session
     return None
 

@@ -175,7 +175,7 @@ export default function FriendsPage() {
         <section className="glass-panel rounded-3xl p-6 space-y-4">
           <h2 className="text-lg font-bold">Friends ({data?.friends.length || 0})</h2>
           {!data || data.friends.length === 0 ? (
-            <p className="text-xs text-slate-400">No accepted connections yet. Send a friend request after a positive chat.</p>
+            <p className="text-xs text-slate-600 dark:text-slate-400">No accepted connections yet. Send a friend request after a positive chat.</p>
           ) : (
             <div className="space-y-3">
               {data.friends.map((f) => (
@@ -231,7 +231,7 @@ export default function FriendsPage() {
         <section className="glass-panel rounded-3xl p-6 space-y-4">
           <h2 className="text-lg font-bold">Pending Requests ({data?.incoming_requests.length || 0})</h2>
           {!data || (data.incoming_requests.length === 0 && data.outgoing_requests.length === 0) ? (
-            <p className="text-xs text-slate-400">No pending requests.</p>
+            <p className="text-xs text-slate-600 dark:text-slate-400">No pending requests.</p>
           ) : (
             <div className="space-y-3">
               {data.incoming_requests.map((r) => (
@@ -272,7 +272,7 @@ export default function FriendsPage() {
         <section className="glass-panel rounded-3xl p-6 space-y-4">
           <h2 className="text-lg font-bold">Recent Connections ({data?.recent_connections.length || 0})</h2>
           {!data || data.recent_connections.length === 0 ? (
-            <p className="text-xs text-slate-400">No recent session history yet.</p>
+            <p className="text-xs text-slate-600 dark:text-slate-400">No recent session history yet.</p>
           ) : (
             <div className="space-y-2.5 text-xs">
               {data.recent_connections.map((rc) => (
@@ -305,7 +305,7 @@ export default function FriendsPage() {
             <span>Blocked Accounts ({blocks.length})</span>
           </h2>
           {blocks.length === 0 ? (
-            <p className="text-xs text-slate-400">No blocked users.</p>
+            <p className="text-xs text-slate-600 dark:text-slate-400">No blocked users.</p>
           ) : (
             <div className="space-y-2 text-xs">
               {blocks.map((b) => (

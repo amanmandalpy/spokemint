@@ -11,6 +11,7 @@ from rest_framework.views import APIView
 from apps.accounts.actors import ActorContext
 from apps.accounts.authentication import IsRegisteredUser
 from apps.accounts.models import User
+from apps.analytics.events import record_activity_sync
 from apps.chat.models import ChatSession
 from apps.community.models import (
     CommunityRoom,
@@ -238,6 +239,14 @@ class SendFriendRequestView(APIView):
                 body=f"{actor.public_alias} accepted your Spokemint friend connection.",
                 category="friends",
             )
+            record_activity_sync(
+                event_type="connection.request_accepted",
+                category="connection",
+                actor_key=actor.actor_key,
+                actor_label=actor.public_alias,
+                target_key=peer.actor_key,
+                summary="Mutual friend connection established.",
+            )
             return Response({"accepted": True, "mutual": True})
 
         freq = FriendRequest.objects.create(
@@ -257,6 +266,14 @@ class SendFriendRequestView(APIView):
             body=f"{actor.public_alias} wants to reconnect on Spokemint.",
             category="friends",
             data={"request_id": str(freq.id)},
+        )
+        record_activity_sync(
+            event_type="connection.request_sent",
+            category="connection",
+            actor_key=actor.actor_key,
+            actor_label=actor.public_alias,
+            target_key=peer.actor_key,
+            summary="Sent friend connection request.",
         )
         return Response({"sent": True, "request_id": str(freq.id)}, status=status.HTTP_201_CREATED)
 
@@ -307,6 +324,14 @@ class RespondFriendRequestView(APIView):
                     body=f"{actor.public_alias} accepted your friend request.",
                     category="friends",
                 )
+        record_activity_sync(
+            event_type="connection.request_accepted" if action == "accept" else "connection.request_declined",
+            category="connection",
+            actor_key=actor.actor_key,
+            actor_label=actor.public_alias,
+            target_key=freq.from_key,
+            summary=f"Friend request {freq.status}.",
+        )
         return Response({"status": freq.status})
 
 
@@ -320,6 +345,13 @@ class RemoveFriendshipView(APIView):
         ).filter(Q(user_a_key=actor.actor_key) | Q(user_b_key=actor.actor_key)).delete()
         if not deleted:
             return Response({"detail": "Friendship not found."}, status=status.HTTP_404_NOT_FOUND)
+        record_activity_sync(
+            event_type="connection.removed",
+            category="connection",
+            actor_key=actor.actor_key,
+            actor_label=actor.public_alias,
+            summary="Removed a friend connection.",
+        )
         return Response({"removed": True})
 
 

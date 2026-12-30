@@ -5,8 +5,11 @@ import uuid
 
 from asgiref.sync import sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
+from django.utils import timezone
 
 from apps.accounts.actors import ActorContext
+from apps.analytics.events import record_activity_async
+from apps.analytics.presence import record_presence_async
 from apps.community.models import CommunityRoom, RoomMembership
 from apps.community.services import increment_achievement_sync
 from apps.core.redis_client import get_async_redis
@@ -29,6 +32,16 @@ def _join_room_sync(slug: str, actor: ActorContext) -> tuple[CommunityRoom | Non
         return None, "You have been removed from this room by moderation."
     increment_achievement_sync(actor.actor_key, "global_explorer", 1, user=actor.user, anon=actor.anonymous_session)
     return room, None
+
+
+def _check_room_post_allowed_sync(room_id: str, actor_key: str) -> str | None:
+    member = RoomMembership.objects.filter(room_id=room_id, actor_key=actor_key).first()
+    if not member or member.is_banned:
+        return "You are restricted from posting in this topic room."
+    if member.muted_until and member.muted_until > timezone.now():
+        mins = max(1, int((member.muted_until - timezone.now()).total_seconds() // 60) + 1)
+        return f"You are temporarily muted in this room for ~{mins} minute(s)."
+    return None
 
 
 class RoomChatConsumer(AsyncJsonWebsocketConsumer):
@@ -59,6 +72,15 @@ class RoomChatConsumer(AsyncJsonWebsocketConsumer):
         await r.expire(f"room:online:{self.slug}", 3600)
         await self.channel_layer.group_add(self.group_name, self.channel_name)
         await self.accept()
+        await record_presence_async(self.actor.actor_key, mode="text", extra={"room_slug": self.slug})
+        await record_activity_async(
+            event_type="room.joined",
+            category="room",
+            actor_key=self.actor.actor_key,
+            actor_label=self.actor.public_alias,
+            summary=f"Joined Topic Room #{self.slug}.",
+            metadata={"room_slug": self.slug},
+        )
 
         count = int(await r.scard(f"room:online:{self.slug}") or 1)
         await self.channel_layer.group_send(
@@ -81,8 +103,17 @@ class RoomChatConsumer(AsyncJsonWebsocketConsumer):
         count = int(await r.scard(f"room:online:{self.slug}") or 0)
         await self.channel_layer.group_discard(self.group_name, self.channel_name)
         await self.channel_layer.group_send(
-            self.group_name,
+            "topic_room_" + self.slug,
             {"type": "room.push", "payload": {"type": "room.presence", "online_count": count}},
+        )
+        await record_presence_async(self.actor.actor_key, mode="idle", extra={"room_slug": None})
+        await record_activity_async(
+            event_type="room.left",
+            category="room",
+            actor_key=self.actor.actor_key,
+            actor_label=self.actor.public_alias,
+            summary=f"Left Topic Room #{self.slug}.",
+            metadata={"room_slug": self.slug},
         )
 
     async def room_push(self, event):
@@ -102,6 +133,10 @@ class RoomChatConsumer(AsyncJsonWebsocketConsumer):
 
         body = str(content.get("body", "")).strip()[:800]
         if not body:
+            return
+        mute_err = await sync_to_async(_check_room_post_allowed_sync)(str(self.room.id), self.actor.actor_key)
+        if mute_err:
+            await self.send_json({"type": "room.warning", "message": mute_err})
             return
         assessment = analyze_text_safety(body)
         await record_safety_strike_async(self.actor.actor_key, assessment)

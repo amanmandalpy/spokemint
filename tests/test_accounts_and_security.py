@@ -118,3 +118,37 @@ def test_register_verify_login_preferences_and_account_deletion(api_client, seed
     # Refresh token must be rejected after deletion
     ref_resp = api_client.post("/api/v1/auth/refresh/", {"refresh": refresh}, format="json")
     assert ref_resp.status_code in (401, 403)
+
+
+@pytest.mark.django_db
+def test_register_transfers_valid_anon_adult_consent_and_surfaces_validation_errors(api_client, make_anon):
+    _, anon_token = make_anon(age_consent=True)
+    api_client.credentials(HTTP_X_ANONYMOUS_TOKEN=anon_token)
+    reg = api_client.post(
+        "/api/v1/auth/register/",
+        {
+            "email": "consent_carry@spokemint.test",
+            "password": "StrongPassword!2026",
+            "display_handle": "CarryUser",
+            "country_code": "IN",
+            "language_code": "en",
+        },
+        format="json",
+    )
+    assert reg.status_code == 201
+    assert reg.json()["actor"]["actor_type"] == "registered"
+    assert reg.json()["actor"]["age_eligible"] is True
+
+    # Duplicate email returns specific error message, not generic "Request failed."
+    api_client.credentials()
+    dup = api_client.post(
+        "/api/v1/auth/register/",
+        {
+            "email": "consent_carry@spokemint.test",
+            "password": "StrongPassword!2026",
+            "display_handle": "DupUser",
+        },
+        format="json",
+    )
+    assert dup.status_code == 400
+    assert "already exists" in dup.json()["error"]["message"].lower()

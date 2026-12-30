@@ -4,6 +4,7 @@ import { PublicInfoPage } from "@/components/PublicInfoPage";
 export const metadata: Metadata = {
   title: "Privacy Policy & Indian DPDP Notice — Spokemint",
   description: "How Spokemint minimizes data collection, keeps chats ephemeral, and complies with Indian DPDP privacy requirements.",
+  alternates: { canonical: "/privacy-policy" },
 };
 
 export default function PrivacyPolicyPage() {

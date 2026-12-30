@@ -1,15 +1,16 @@
 "use client";
 
-import React, { Suspense, useEffect, useState } from "react";
+import React, { Suspense, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { CheckCircle2, Gift, KeyRound, Lock, Mail, UserPlus } from "lucide-react";
-import { apiFetch, saveCredentials } from "@/services/api";
+import { ActorSnapshot, apiFetch, loadCredentials, saveCredentials } from "@/services/api";
 import { useSpokemint } from "@/components/SpokemintProvider";
 
 function AuthPageInner() {
   const router = useRouter();
   const params = useSearchParams();
-  const { setActor, bootstrap } = useSpokemint();
+  const { actor, setActor, bootstrap } = useSpokemint();
   const [tab, setTab] = useState<"login" | "register" | "verify" | "reset">("login");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -21,6 +22,70 @@ function AuthPageInner() {
   const [statusMsg, setStatusMsg] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
+
+  const googleClientId = bootstrap?.integrations?.google_oauth_client_id || "";
+
+  useEffect(() => {
+    if (!bootstrap?.integrations?.google_oauth_enabled || !googleClientId || typeof window === "undefined") return;
+    if (tab !== "login" && tab !== "register") return;
+    let cancelled = false;
+    const renderGoogleButton = () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const g = (window as any).google;
+      if (cancelled || !g?.accounts?.id || !googleBtnRef.current) return;
+      googleBtnRef.current.innerHTML = "";
+      g.accounts.id.initialize({
+        client_id: googleClientId,
+        callback: async (response: { credential?: string }) => {
+          if (!response?.credential) return;
+          setError("");
+          setLoading(true);
+          try {
+            const res = await apiFetch<{ tokens: { access: string; refresh: string }; actor: ActorSnapshot }>("/auth/google/", {
+              method: "POST",
+              skipAuth: true,
+              body: JSON.stringify({ id_token: response.credential }),
+            });
+            saveCredentials({ jwtAccess: res.tokens.access, jwtRefresh: res.tokens.refresh });
+            setActor(res.actor);
+            router.replace(res.actor?.is_staff ? "/admin-portal" : "/chat");
+          } catch (err) {
+            setError(err instanceof Error ? err.message : "Google Sign-In failed.");
+          } finally {
+            setLoading(false);
+          }
+        },
+      });
+      g.accounts.id.renderButton(googleBtnRef.current, {
+        theme: "outline",
+        size: "large",
+        width: 320,
+        text: "continue_with",
+      });
+    };
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    if ((window as any).google?.accounts?.id) {
+      renderGoogleButton();
+    } else {
+      const existing = document.getElementById("google-gsi-sdk");
+      if (existing) {
+        existing.addEventListener("load", renderGoogleButton, { once: true });
+      } else {
+        const script = document.createElement("script");
+        script.id = "google-gsi-sdk";
+        script.src = "https://accounts.google.com/gsi/client";
+        script.async = true;
+        script.defer = true;
+        script.onload = renderGoogleButton;
+        document.body.appendChild(script);
+      }
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [bootstrap?.integrations?.google_oauth_enabled, googleClientId, router, setActor, tab]);
 
   useEffect(() => {
     const tParam = params.get("tab");
@@ -40,7 +105,7 @@ function AuthPageInner() {
     setLoading(true);
     try {
       if (tab === "login") {
-        const res = await apiFetch<{ tokens: { access: string; refresh: string }; actor: never }>(
+        const res = await apiFetch<{ tokens: { access: string; refresh: string }; actor: ActorSnapshot }>(
           "/auth/login/",
           {
             method: "POST",
@@ -50,13 +115,21 @@ function AuthPageInner() {
         );
         saveCredentials({ jwtAccess: res.tokens.access, jwtRefresh: res.tokens.refresh });
         setActor(res.actor);
-        router.push("/chat");
+        const nextPath = params.get("next");
+        const safeNext = nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : null;
+        router.replace(safeNext || (res.actor?.is_staff ? "/admin-portal" : "/chat"));
       } else if (tab === "register") {
-        const res = await apiFetch<{ tokens: { access: string; refresh: string }; actor: never }>(
+        const anonToken = loadCredentials().anonToken;
+        const headers: Record<string, string> = {};
+        if (anonToken) {
+          headers["X-Anonymous-Token"] = anonToken;
+        }
+        const res = await apiFetch<{ tokens: { access: string; refresh: string }; actor: ActorSnapshot }>(
           "/auth/register/",
           {
             method: "POST",
             skipAuth: true,
+            headers,
             body: JSON.stringify({
               email,
               password,
@@ -67,7 +140,11 @@ function AuthPageInner() {
         );
         saveCredentials({ jwtAccess: res.tokens.access, jwtRefresh: res.tokens.refresh });
         setActor(res.actor);
-        setStatusMsg("Account created! Enter your email verification token in the Verify tab.");
+        if (typeof window !== "undefined") window.localStorage.removeItem("spokemint_ref_code");
+        const nextPath = params.get("next");
+        const safeNext = nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//") ? nextPath : null;
+        setStatusMsg("Account created! Redirecting to Spokemint...");
+        router.replace(safeNext || (res.actor?.is_staff ? "/admin-portal" : "/chat"));
       } else if (tab === "verify") {
         await apiFetch("/auth/verify-email/", {
           method: "POST",
@@ -109,6 +186,20 @@ function AuthPageInner() {
             Optional registration syncs preferences, Premium filters, and blocked lists across devices.
           </p>
         </div>
+
+        {actor?.actor_type === "registered" && tab !== "verify" && (
+          <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-3 text-xs flex items-center justify-between gap-2">
+            <span className="font-medium text-emerald-700 dark:text-emerald-300">
+              Signed in as <strong>{actor.profile.display_name}</strong>
+            </span>
+            <Link
+              href={actor.is_staff ? "/admin-portal" : "/chat"}
+              className="shrink-0 rounded-lg bg-emerald-600 px-2.5 py-1 font-bold text-white hover:bg-emerald-500 transition"
+            >
+              Continue →
+            </Link>
+          </div>
+        )}
 
         <div className="grid grid-cols-4 gap-1.5 rounded-2xl bg-slate-200/60 dark:bg-slate-900 p-1">
           {[
@@ -170,15 +261,17 @@ function AuthPageInner() {
 
           {(tab === "login" || tab === "register" || (tab === "reset" && !resetRequested)) && (
             <div>
-              <label className="block text-xs font-semibold mb-1">Email Address</label>
+              <label className="block text-xs font-semibold mb-1">
+                {tab === "login" ? "Email or Username" : "Email Address"}
+              </label>
               <div className="relative">
                 <Mail className="h-4 w-4 absolute left-3 top-3 text-slate-400" />
                 <input
-                  type="email"
+                  type={tab === "login" ? "text" : "email"}
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@example.com"
+                  placeholder={tab === "login" ? "you@example.com or username" : "you@example.com"}
                   className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pl-9 pr-3 py-2.5 text-sm"
                 />
               </div>
@@ -187,13 +280,15 @@ function AuthPageInner() {
 
           {(tab === "login" || tab === "register") && (
             <div>
-              <label className="block text-xs font-semibold mb-1">Password (min 10 characters)</label>
+              <label className="block text-xs font-semibold mb-1">
+                {tab === "register" ? "Password (min 10 characters)" : "Password"}
+              </label>
               <div className="relative">
                 <Lock className="h-4 w-4 absolute left-3 top-3 text-slate-400" />
                 <input
                   type="password"
                   required
-                  minLength={10}
+                  minLength={tab === "register" ? 10 : 1}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 pl-9 pr-3 py-2.5 text-sm"
@@ -261,12 +356,14 @@ function AuthPageInner() {
           </button>
         </form>
 
-        <div className="border-t border-slate-200 dark:border-slate-800 pt-4 text-center">
-          <p className="text-[11px] text-slate-400">
-            {bootstrap?.integrations?.google_oauth_enabled
-              ? "Google Sign-In is enabled on this deployment."
-              : "Google Sign-In awaits GOOGLE_OAUTH_CLIENT_ID configuration in .env."}
-          </p>
+        <div className="border-t border-slate-200 dark:border-slate-800 pt-4 text-center space-y-2.5">
+          {bootstrap?.integrations?.google_oauth_enabled && googleClientId ? (
+            <div ref={googleBtnRef} className="flex justify-center" />
+          ) : (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              Google Sign-In awaits GOOGLE_OAUTH_CLIENT_ID configuration in .env.
+            </p>
+          )}
         </div>
       </div>
     </div>

@@ -4,6 +4,7 @@ import { PublicInfoPage } from "@/components/PublicInfoPage";
 export const metadata: Metadata = {
   title: "Random Text Chat — Fast Ephemeral Messaging",
   description: "Start free anonymous random text chats worldwide with typing indicators, reactions, and icebreakers.",
+  alternates: { canonical: "/text-chat" },
 };
 
 export default function TextChatPage() {

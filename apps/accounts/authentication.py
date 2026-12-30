@@ -55,8 +55,9 @@ class AnonymousSessionAuthentication(BaseAuthentication):
         if not session or not session.is_valid():
             raise exceptions.AuthenticationFailed("Invalid or expired anonymous session.")
 
-        session.last_seen_at = timezone.now()
-        session.save(update_fields=["last_seen_at"])
+        now = timezone.now()
+        if (now - session.last_seen_at).total_seconds() >= 60:
+            AnonymousSession.objects.filter(id=session.id).update(last_seen_at=now)
         return AnonymousPrincipal(session), session
 
 

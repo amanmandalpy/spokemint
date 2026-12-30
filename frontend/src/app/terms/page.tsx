@@ -4,6 +4,7 @@ import { PublicInfoPage } from "@/components/PublicInfoPage";
 export const metadata: Metadata = {
   title: "Terms & Conditions — Spokemint",
   description: "Terms of service, 18+ eligibility rules, and Razorpay refund policy for Spokemint.",
+  alternates: { canonical: "/terms" },
 };
 
 export default function TermsPage() {

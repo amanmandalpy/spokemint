@@ -12,13 +12,16 @@ from typing import Any, Optional
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 
 from apps.accounts.actors import ActorContext
 from apps.accounts.models import UserVerification
+from apps.analytics.events import record_activity_async
+from apps.analytics.presence import record_presence_async
 from apps.chat.icebreakers import get_icebreakers
 from apps.chat.models import ChatParticipant, ChatSession
+from apps.community.models import ReferralProfile
 from apps.community.services import increment_achievement_sync
 from apps.core.models import Country
 from apps.core.redis_client import get_async_redis
@@ -123,9 +126,12 @@ def _build_ticket_sync(actor: ActorContext, overrides: dict[str, Any]) -> tuple[
     )
 
     verified_contact = False
+    has_referral_credit = False
     if actor.user is not None:
         verif, _ = UserVerification.objects.get_or_create(user=actor.user)
         verified_contact = bool(actor.user.is_verified or verif.phone_verified)
+        ref_prof = ReferralProfile.objects.filter(user=actor.user, matching_credits__gt=0).only("matching_credits").first()
+        has_referral_credit = bool(ref_prof and ref_prof.matching_credits > 0)
 
     now = time.time()
     ticket = {
@@ -156,6 +162,7 @@ def _build_ticket_sync(actor: ActorContext, overrides: dict[str, Any]) -> tuple[
         "pref_language": pref_language,
         "interests": interests,
         "is_premium": is_premium,
+        "has_referral_credit": has_referral_credit,
         "show_premium_badge": bool(is_premium and profile.show_premium_badge),
         "enqueued_at": now,
         "expires_at": now + QUEUE_TTL_SECONDS,
@@ -234,21 +241,25 @@ def _persist_match_sync(caller_ticket: dict[str, Any], callee_ticket: dict[str, 
             status="queued",
         ).update(status="matched", matched_at=now)
 
-        # Record first Premium usage when active subscribers match so 7-day refund checks stay accurate
+        # Record first Premium usage or consume 1 referral priority credit upon match
         for t in (caller_ticket, callee_ticket):
+            uid, aid = _parse_actor_fk(t["actor_key"])
             if t.get("is_premium"):
-                uid, aid = _parse_actor_fk(t["actor_key"])
                 qs = Subscription.objects.filter(status="active", first_used_at__isnull=True)
                 if uid:
                     qs.filter(user_id=uid).update(first_used_at=now)
                 elif aid:
                     qs.filter(anonymous_session_id=aid).update(first_used_at=now)
+            elif uid and t.get("has_referral_credit"):
+                ReferralProfile.objects.filter(user_id=uid, matching_credits__gt=0).update(
+                    matching_credits=F("matching_credits") - 1
+                )
     return session
 
 
-def _create_queue_record_sync(actor: ActorContext, ticket: dict[str, Any]) -> None:
+def _create_queue_record_sync(actor: ActorContext, ticket: dict[str, Any]) -> str:
     MatchQueue.objects.filter(actor_key=actor.actor_key, status="queued").update(status="cancelled")
-    MatchQueue.objects.create(
+    q = MatchQueue.objects.create(
         actor_key=actor.actor_key,
         user=actor.user,
         anonymous_session=actor.anonymous_session,
@@ -264,6 +275,11 @@ def _create_queue_record_sync(actor: ActorContext, ticket: dict[str, Any]) -> No
         status="queued",
         expires_at=timezone.now() + timedelta(seconds=QUEUE_TTL_SECONDS),
     )
+    return str(q.id)
+
+
+def _cancel_queue_by_id_sync(queue_id: str) -> None:
+    MatchQueue.objects.filter(id=queue_id, status="queued").update(status="cancelled")
 
 
 def _cancel_queue_record_sync(actor_key: str) -> None:
@@ -316,88 +332,94 @@ class MatchmakingEngine:
             else:
                 return None, "You already have an active chat session. End or skip it before queuing again."
 
-        await sync_to_async(_create_queue_record_sync)(actor, ticket)
+        queue_record_id = await sync_to_async(_create_queue_record_sync)(actor, ticket)
 
         lock_key = f"mm:lock:match:{mode}"
         lock_token = uuid.uuid4().hex
         acquired = False
-        for _ in range(60):
-            if await r.set(lock_key, lock_token, nx=True, px=4000):
+        for _ in range(160):
+            if await r.set(lock_key, lock_token, nx=True, px=5000):
                 acquired = True
                 break
-            await asyncio.sleep(0.03)
+            await asyncio.sleep(0.04)
 
         if not acquired:
+            await sync_to_async(_cancel_queue_by_id_sync)(queue_record_id)
             return None, "Matchmaker busy, please retry in a moment."
 
         try:
             # Re-verify inside lock
             if await r.get(f"mm:active:{actor_key}"):
+                await sync_to_async(_cancel_queue_by_id_sync)(queue_record_id)
                 return None, "You already have an active chat session."
 
             queue_key = f"mm:queue:{mode}"
             now = time.time()
             blocked_keys = await sync_to_async(_get_blocked_keys_sync)(actor_key)
-            candidate_ids = await r.zrange(queue_key, 0, 150)
 
             best_candidate: Optional[dict[str, Any]] = None
             best_score: tuple[int, int, float] = (-1, -1, 0.0)
 
-            for cand_key in candidate_ids:
-                if cand_key == actor_key:
-                    continue
-                if cand_key in blocked_keys:
-                    continue
+            # Scan paginated queue batches up to 600 candidates to avoid priority-tier starvation
+            for start in (0, 150, 300, 450):
+                candidate_ids = await r.zrange(queue_key, start, start + 149)
+                if not candidate_ids:
+                    break
 
-                raw_cand = await r.get(f"mm:ticket:{cand_key}")
-                if not raw_cand:
-                    await r.zrem(queue_key, cand_key)
-                    continue
+                for cand_key in candidate_ids:
+                    if cand_key == actor_key or cand_key in blocked_keys:
+                        continue
 
-                cand_ticket = json.loads(raw_cand)
-                if cand_ticket.get("expires_at", 0) < now:
-                    await r.zrem(queue_key, cand_key)
-                    await r.delete(f"mm:ticket:{cand_key}")
-                    continue
+                    raw_cand = await r.get(f"mm:ticket:{cand_key}")
+                    if not raw_cand:
+                        await r.zrem(queue_key, cand_key)
+                        continue
 
-                if await r.get(f"mm:active:{cand_key}"):
-                    await r.zrem(queue_key, cand_key)
-                    continue
+                    cand_ticket = json.loads(raw_cand)
+                    if cand_ticket.get("expires_at", 0) < now:
+                        await r.zrem(queue_key, cand_key)
+                        await r.delete(f"mm:ticket:{cand_key}")
+                        continue
 
-                # Skip cooldown check
-                if await r.get(f"mm:skip:{actor_key}:{cand_key}") or await r.get(
-                    f"mm:skip:{cand_key}:{actor_key}"
-                ):
-                    continue
+                    if await r.get(f"mm:active:{cand_key}"):
+                        await r.zrem(queue_key, cand_key)
+                        continue
 
-                if not _tickets_compatible(ticket, cand_ticket):
-                    continue
-
-                shared_interests = len(set(ticket["interests"]) & set(cand_ticket.get("interests", [])))
-                lang_exchange_bonus = 0
-                if ticket["discovery_mode"] == "language_exchange" or cand_ticket.get("discovery_mode") == "language_exchange":
-                    a_langs = set([ticket["my_language"], *ticket.get("preferred_languages", [])])
-                    b_langs = set([cand_ticket["my_language"], *cand_ticket.get("preferred_languages", [])])
-                    if (ticket["pref_language"] != "any" and cand_ticket["my_language"] == ticket["pref_language"]) or (
-                        cand_ticket["my_language"] in a_langs and ticket["my_language"] in b_langs
+                    if await r.get(f"mm:skip:{actor_key}:{cand_key}") or await r.get(
+                        f"mm:skip:{cand_key}:{actor_key}"
                     ):
-                        lang_exchange_bonus += 2
-                    if "language_learning" in cand_ticket.get("interests", []):
-                        lang_exchange_bonus += 1
+                        continue
 
-                interest_priority = shared_interests * 2 if ticket["discovery_mode"] == "shared_interests" else shared_interests
-                score = (
-                    interest_priority + lang_exchange_bonus,
-                    1 if cand_ticket.get("is_premium") else 0,
-                    random.random(),
-                )
-                if score > best_score:
-                    best_score = score
-                    best_candidate = cand_ticket
+                    if not _tickets_compatible(ticket, cand_ticket):
+                        continue
+
+                    shared_interests = len(set(ticket["interests"]) & set(cand_ticket.get("interests", [])))
+                    lang_exchange_bonus = 0
+                    if ticket["discovery_mode"] == "language_exchange" or cand_ticket.get("discovery_mode") == "language_exchange":
+                        a_langs = set([ticket["my_language"], *ticket.get("preferred_languages", [])])
+                        b_langs = set([cand_ticket["my_language"], *cand_ticket.get("preferred_languages", [])])
+                        if (ticket["pref_language"] != "any" and cand_ticket["my_language"] == ticket["pref_language"]) or (
+                            cand_ticket["my_language"] in a_langs and ticket["my_language"] in b_langs
+                        ):
+                            lang_exchange_bonus += 2
+                        if "language_learning" in cand_ticket.get("interests", []):
+                            lang_exchange_bonus += 1
+
+                    interest_priority = shared_interests * 2 if ticket["discovery_mode"] == "shared_interests" else shared_interests
+                    score = (
+                        interest_priority + lang_exchange_bonus,
+                        1 if cand_ticket.get("is_premium") else 0,
+                        random.random(),
+                    )
+                    if score > best_score:
+                        best_score = score
+                        best_candidate = cand_ticket
+                if best_candidate is not None or len(candidate_ids) < 150:
+                    break
 
             if best_candidate is None:
-                # Enqueue actor cleanly; Premium users receive earlier priority score
-                priority_offset = -100000.0 if ticket["is_premium"] else 0.0
+                # Enqueue actor cleanly; Premium & Referral Priority Credit users receive priority offset
+                priority_offset = -100000.0 if ticket["is_premium"] else (-50000.0 if ticket.get("has_referral_credit") else 0.0)
                 await r.set(f"mm:ticket:{actor_key}", json.dumps(ticket), ex=QUEUE_TTL_SECONDS + 10)
                 await r.zadd(queue_key, {actor_key: now + priority_offset})
                 await r.incr("stats:match_attempts")
@@ -415,6 +437,17 @@ class MatchmakingEngine:
             await r.set(f"mm:active:{cand_key}", session_id, ex=3600)
             await r.incr("stats:matches_total")
             await r.incr("stats:match_attempts")
+            await record_presence_async(actor_key, mode=mode, extra={"session_id": session_id})
+            await record_presence_async(cand_key, mode=best_candidate.get("mode", mode), extra={"session_id": session_id})
+            await record_activity_async(
+                event_type="connection.started",
+                category="connection",
+                actor_key=actor_key,
+                actor_label=ticket["public_alias"],
+                target_key=cand_key,
+                summary=f"1-to-1 {mode} match connected.",
+                metadata={"session_id": session_id, "mode": mode},
+            )
 
             caller_rtc = get_rtc_session_payload(
                 session_id=session_id,
@@ -519,13 +552,22 @@ class MatchmakingEngine:
 
         peer_keys = await sync_to_async(_end_session_sync)(session_id, reason, actor_key)
         await r.delete(f"mm:active:{actor_key}")
+        await record_presence_async(actor_key, mode="idle", extra={"session_id": None})
         for pk in peer_keys:
             await r.delete(f"mm:active:{pk}")
+            await record_presence_async(pk, mode="idle", extra={"session_id": None})
             if reason == "next_skip":
                 await r.set(f"mm:skip:{actor_key}:{pk}", "1", ex=SKIP_COOLDOWN_SECONDS)
                 await r.set(f"mm:skip:{pk}:{actor_key}", "1", ex=SKIP_COOLDOWN_SECONDS)
         await r.delete(f"mm:reconnect:{session_id}:{actor_key}")
         await r.delete(f"mm:hold_pending:{session_id}:{actor_key}")
+        await record_activity_async(
+            event_type="connection.ended",
+            category="connection",
+            actor_key=actor_key,
+            summary=f"1-to-1 connection ended ({reason}).",
+            metadata={"session_id": session_id, "reason": reason},
+        )
         return session_id, peer_keys
 
     @staticmethod

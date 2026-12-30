@@ -4,6 +4,7 @@ import { PublicInfoPage } from "@/components/PublicInfoPage";
 export const metadata: Metadata = {
   title: "About Spokemint — International Random Communication Platform",
   description: "Learn how Spokemint connects adults globally with ephemeral messaging, WebRTC calls, and safety-first engineering.",
+  alternates: { canonical: "/about" },
 };
 
 export default function AboutPage() {
